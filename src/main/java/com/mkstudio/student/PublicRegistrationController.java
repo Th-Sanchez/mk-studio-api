@@ -1,5 +1,6 @@
 package com.mkstudio.student;
 
+import com.mkstudio.security.ClientIpResolver;
 import com.mkstudio.student.dto.PublicRegistrationRequest;
 import com.mkstudio.student.dto.PublicRegistrationResponse;
 import jakarta.servlet.http.HttpServletRequest;
@@ -16,9 +17,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class PublicRegistrationController {
 
     private final StudentService studentService;
+    private final ClientIpResolver clientIpResolver;
 
-    public PublicRegistrationController(StudentService studentService) {
+    public PublicRegistrationController(StudentService studentService, ClientIpResolver clientIpResolver) {
         this.studentService = studentService;
+        this.clientIpResolver = clientIpResolver;
     }
 
     @PostMapping
@@ -27,16 +30,8 @@ public class PublicRegistrationController {
             @Valid @RequestBody PublicRegistrationRequest request,
             HttpServletRequest httpRequest
     ) {
-        String clientIp = extractClientIp(httpRequest);
+        String clientIp = clientIpResolver.resolve(httpRequest);
         String userAgent = httpRequest.getHeader("User-Agent");
         return studentService.register(request, clientIp, userAgent);
-    }
-
-    private String extractClientIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            return forwarded.split(",")[0].trim();
-        }
-        return request.getRemoteAddr();
     }
 }

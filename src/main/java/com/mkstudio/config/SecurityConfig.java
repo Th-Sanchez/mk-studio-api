@@ -1,7 +1,11 @@
 package com.mkstudio.config;
 
+import com.mkstudio.security.ClientIpResolver;
+import com.mkstudio.security.RateLimitFilter;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import javax.crypto.SecretKey;
@@ -26,6 +30,7 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+import org.springframework.web.filter.CorsFilter;
 
 @Configuration
 @EnableWebSecurity
@@ -36,6 +41,24 @@ public class SecurityConfig {
 
     @Value("${app.security.jwt-secret}")
     private String jwtSecret;
+
+    @Value("${app.rate-limit.login.max-requests:10}")
+    private int loginMaxRequests;
+
+    @Value("${app.rate-limit.login.window-minutes:5}")
+    private long loginWindowMinutes;
+
+    @Value("${app.rate-limit.registration.max-requests:5}")
+    private int registrationMaxRequests;
+
+    @Value("${app.rate-limit.registration.window-minutes:10}")
+    private long registrationWindowMinutes;
+
+    private final ClientIpResolver clientIpResolver;
+
+    public SecurityConfig(ClientIpResolver clientIpResolver) {
+        this.clientIpResolver = clientIpResolver;
+    }
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
@@ -50,7 +73,21 @@ public class SecurityConfig {
                         .anyRequest().authenticated()
                 )
                 .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()))
+                .addFilterAfter(rateLimitFilter(), CorsFilter.class)
                 .build();
+    }
+
+    private RateLimitFilter rateLimitFilter() {
+        return new RateLimitFilter(
+                List.of(
+                        new RateLimitFilter.Rule("login", "POST", "/api/auth/login",
+                                loginMaxRequests, Duration.ofMinutes(loginWindowMinutes)),
+                        new RateLimitFilter.Rule("registration", "POST", "/api/public/registrations",
+                                registrationMaxRequests, Duration.ofMinutes(registrationWindowMinutes))
+                ),
+                clientIpResolver,
+                Clock.systemUTC()
+        );
     }
 
     @Bean
@@ -76,7 +113,8 @@ public class SecurityConfig {
         configuration.setAllowedOrigins(origins);
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept"));
-        configuration.setAllowCredentials(true);
+        // Autenticação via header Authorization (Bearer), sem cookies: credenciais CORS não são necessárias.
+        configuration.setAllowCredentials(false);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", configuration);

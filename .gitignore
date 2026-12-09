@@ -17,3 +17,5 @@ Thumbs.db
 
 # Application Properties
 application-*.yml
+# Perfil prod so contem placeholders de variaveis de ambiente (sem segredos) e precisa ir para o deploy
+!src/main/resources/application-prod.yml

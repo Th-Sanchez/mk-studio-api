@@ -1,0 +1,25 @@
+# Perfil de producao (Render): SPRING_PROFILES_ACTIVE=prod
+# Propriedades sensiveis NAO possuem valor padrao aqui: se alguma variavel
+# de ambiente faltar, a aplicacao falha na inicializacao em vez de subir
+# silenciosamente com os valores de desenvolvimento do application.yml.
+
+spring:
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+  jpa:
+    properties:
+      hibernate:
+        format_sql: false
+
+app:
+  cors:
+    allowed-origins: ${APP_CORS_ALLOWED_ORIGINS}
+  security:
+    jwt-secret: ${JWT_SECRET}
+    # Render (edge Cloudflare) garante que o primeiro IP do X-Forwarded-For e o do cliente real.
+    trust-forwarded-for: ${APP_TRUST_FORWARDED_FOR:true}
+  admin:
+    email: ${APP_ADMIN_EMAIL}
+    password: ${APP_ADMIN_PASSWORD}
