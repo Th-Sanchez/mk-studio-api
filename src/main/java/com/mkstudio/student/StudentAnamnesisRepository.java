@@ -12,6 +12,8 @@ public interface StudentAnamnesisRepository extends JpaRepository<StudentAnamnes
 
     Optional<StudentAnamnesis> findFirstByStudentIdOrderByCreatedAtDesc(UUID studentId);
 
+    List<StudentAnamnesis> findAllByStudentIdOrderByCreatedAtDesc(UUID studentId);
+
     Optional<StudentAnamnesis> findByIdAndStudentId(UUID id, UUID studentId);
 
     @Query("""

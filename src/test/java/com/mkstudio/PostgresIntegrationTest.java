@@ -91,7 +91,7 @@ class PostgresIntegrationTest {
                 "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank",
                 String.class
         );
-        assertThat(versions).contains("1", "2");
+        assertThat(versions).contains("1", "2", "3");
 
         String token = loginAsAdmin("198.51.100.10");
         assertThat(token).isNotBlank();
@@ -245,6 +245,60 @@ class PostgresIntegrationTest {
                 .andExpect(jsonPath("$.content[1].action").value("STUDENT_STATUS_UPDATED"))
                 .andExpect(jsonPath("$.content[2].action").value("STUDENT_PDF_EXPORTED"))
                 .andExpect(jsonPath("$.content[3].action").value("STUDENT_VIEWED"));
+    }
+
+    @Test
+    void reassessmentCreatesNewAnamnesisRecordPreservingHistoryAndAuditLog() throws Exception {
+        String token = loginAsAdmin("198.51.100.30");
+        PublicRegistrationResponse registered = studentService.register(
+                registrationRequest("Juliana Rocha", "(11) 94444-3333", cleanMedicalHistory()),
+                "203.0.113.40",
+                "JUnit"
+        );
+        UUID studentId = registered.studentId();
+
+        MvcResult createdResult = mockMvc.perform(post("/api/admin/students/{id}/anamnesis", studentId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "weightKg": 62.8,
+                                  "heightCm": 168.0,
+                                  "bodyFatPercentage": 20.5,
+                                  "muscleMassKg": 28.9,
+                                  "bloodPressure": "118/78",
+                                  "restingHeartRate": 64,
+                                  "professionalNotes": "Reavaliação de 30 dias"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.latestAnamnesis.physicalAssessment.weightKg").value(62.8))
+                .andExpect(jsonPath("$.latestAnamnesis.physicalAssessment.professionalNotes").value("Reavaliação de 30 dias"))
+                .andReturn();
+
+        String newAnamnesisId = JsonPath.read(createdResult.getResponse().getContentAsString(), "$.latestAnamnesis.id");
+        assertThat(newAnamnesisId).isNotEqualTo(registered.anamnesisId().toString());
+
+        mockMvc.perform(get("/api/admin/students/{id}/anamnesis", studentId)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(2)))
+                .andExpect(jsonPath("$[0].id").value(newAnamnesisId))
+                .andExpect(jsonPath("$[0].physicalAssessment.weightKg").value(62.8))
+                .andExpect(jsonPath("$[1].id").value(registered.anamnesisId().toString()))
+                .andExpect(jsonPath("$[1].physicalAssessment.weightKg").value(65.0));
+
+        mockMvc.perform(get("/api/admin/students/{id}", studentId)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.latestAnamnesis.id").value(newAnamnesisId));
+
+        mockMvc.perform(get("/api/admin/audit-logs")
+                        .param("studentId", studentId.toString())
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[?(@.action == 'REASSESSMENT_CREATED')].anamnesisId")
+                        .value(org.hamcrest.Matchers.hasItem(newAnamnesisId)));
     }
 
     private String loginAsAdmin(String remoteAddr) throws Exception {

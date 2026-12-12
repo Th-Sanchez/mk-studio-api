@@ -3,6 +3,8 @@ package com.mkstudio.student;
 import com.mkstudio.common.ConflictException;
 import com.mkstudio.common.NormalizationUtils;
 import com.mkstudio.common.ResourceNotFoundException;
+import com.mkstudio.student.dto.AnamnesisHistoryItemResponse;
+import com.mkstudio.student.dto.CreateReassessmentRequest;
 import com.mkstudio.student.dto.PagedResponse;
 import com.mkstudio.student.dto.PublicRegistrationRequest;
 import com.mkstudio.student.dto.PublicRegistrationResponse;
@@ -224,6 +226,108 @@ public class StudentService {
     }
 
     @Transactional(readOnly = true)
+    public List<AnamnesisHistoryItemResponse> listAnamnesisHistory(UUID studentId) {
+        findStudentOrThrow(studentId);
+        return anamnesisRepository.findAllByStudentIdOrderByCreatedAtDesc(studentId).stream()
+                .map(this::toHistoryItemResponse)
+                .toList();
+    }
+
+    @Transactional
+    public StudentDetailResponse createReassessment(UUID studentId, CreateReassessmentRequest request) {
+        Student student = findStudentOrThrow(studentId);
+        StudentAnamnesis latest = anamnesisRepository
+                .findFirstByStudentIdOrderByCreatedAtDesc(studentId)
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Este aluno ainda não possui anamnese inicial para reavaliação."
+                ));
+
+        String bloodPressure = NormalizationUtils.trimToNull(request.bloodPressure());
+        String professionalNotes = NormalizationUtils.trimToNull(request.professionalNotes());
+
+        boolean hasAnyMetric = request.weightKg() != null
+                || request.heightCm() != null
+                || request.bodyFatPercentage() != null
+                || request.muscleMassKg() != null
+                || bloodPressure != null
+                || request.restingHeartRate() != null
+                || professionalNotes != null;
+        if (!hasAnyMetric) {
+            throw new IllegalArgumentException(
+                    "Informe ao menos uma métrica física ou observação para registrar a reavaliação."
+            );
+        }
+
+        PrimaryGoal effectiveGoal = request.primaryGoal() != null
+                ? request.primaryGoal()
+                : latest.getPrimaryGoal();
+        String effectiveGoalOther = null;
+        if (effectiveGoal == PrimaryGoal.OTHER) {
+            effectiveGoalOther = request.primaryGoalOther() != null
+                    ? NormalizationUtils.trimToNull(request.primaryGoalOther())
+                    : latest.getPrimaryGoalOther();
+            if (effectiveGoalOther == null) {
+                throw new IllegalArgumentException("Descreva o objetivo principal ao selecionar 'Outros'.");
+            }
+        }
+
+        String effectiveSecondaryGoal = request.secondaryGoal() != null
+                ? NormalizationUtils.trimToNull(request.secondaryGoal())
+                : latest.getSecondaryGoal();
+        String effectiveFocusBodyArea = request.focusBodyArea() != null
+                ? NormalizationUtils.trimToNull(request.focusBodyArea())
+                : latest.getFocusBodyArea();
+        String trimmedAvailability = NormalizationUtils.trimToNull(request.weeklyAvailability());
+        String effectiveAvailability = trimmedAvailability != null
+                ? trimmedAvailability
+                : latest.getWeeklyAvailability();
+        short effectiveFrequency = request.intendedWeeklyFrequency() != null
+                ? request.intendedWeeklyFrequency().shortValue()
+                : latest.getIntendedWeeklyFrequency();
+
+        StudentAnamnesis reassessment = new StudentAnamnesis();
+        reassessment.setStudent(student);
+        reassessment.setMedicalHistory(latest.getMedicalHistory());
+        reassessment.setPhysicalActivityHistory(latest.getPhysicalActivityHistory());
+        reassessment.setPrimaryGoal(effectiveGoal);
+        reassessment.setPrimaryGoalOther(effectiveGoalOther);
+        reassessment.setSecondaryGoal(effectiveSecondaryGoal);
+        reassessment.setFocusBodyArea(effectiveFocusBodyArea);
+        reassessment.setWeeklyAvailability(effectiveAvailability);
+        reassessment.setIntendedWeeklyFrequency(effectiveFrequency);
+
+        reassessment.setWeightKg(request.weightKg());
+        reassessment.setHeightCm(request.heightCm());
+        reassessment.setBodyFatPercentage(request.bodyFatPercentage());
+        reassessment.setMuscleMassKg(request.muscleMassKg());
+        reassessment.setBloodPressure(bloodPressure);
+        reassessment.setRestingHeartRate(
+                request.restingHeartRate() == null ? null : request.restingHeartRate().shortValue()
+        );
+        reassessment.setProfessionalNotes(professionalNotes);
+
+        reassessment.setHasHealthAlerts(latest.isHasHealthAlerts());
+        reassessment.setHealthAlertsCount(latest.getHealthAlertsCount());
+        reassessment.setTermsVersion(latest.getTermsVersion());
+        reassessment.setTermsAccepted(latest.isTermsAccepted());
+        reassessment.setLgpdConsentAccepted(latest.isLgpdConsentAccepted());
+        reassessment.setSignerName(latest.getSignerName());
+        reassessment.setSignatureImage(latest.getSignatureImage());
+        reassessment.setSignedAt(latest.getSignedAt());
+        reassessment.setSignerIp(latest.getSignerIp());
+        reassessment.setSignerUserAgent(latest.getSignerUserAgent());
+
+        Instant now = Instant.now();
+        Instant nextCreatedAt = (latest.getCreatedAt() != null && !now.isAfter(latest.getCreatedAt()))
+                ? latest.getCreatedAt().plusMillis(1)
+                : now;
+        reassessment.setCreatedAt(nextCreatedAt);
+
+        StudentAnamnesis saved = anamnesisRepository.save(reassessment);
+        return toDetailResponse(student, saved);
+    }
+
+    @Transactional(readOnly = true)
     public StudentPdfResult exportPdf(UUID studentId) {
         Student student = findStudentOrThrow(studentId);
         StudentAnamnesis anamnesis = anamnesisRepository
@@ -329,15 +433,7 @@ public class StudentService {
                     anamnesis.getFocusBodyArea(),
                     anamnesis.getWeeklyAvailability(),
                     anamnesis.getIntendedWeeklyFrequency() == null ? 0 : anamnesis.getIntendedWeeklyFrequency().intValue(),
-                    new StudentDetailResponse.AssessmentResponse(
-                            anamnesis.getWeightKg(),
-                            anamnesis.getHeightCm(),
-                            anamnesis.getBodyFatPercentage(),
-                            anamnesis.getMuscleMassKg(),
-                            anamnesis.getBloodPressure(),
-                            anamnesis.getRestingHeartRate() == null ? null : anamnesis.getRestingHeartRate().intValue(),
-                            anamnesis.getProfessionalNotes()
-                    ),
+                    toAssessmentResponse(anamnesis),
                     anamnesis.isHasHealthAlerts(),
                     anamnesis.getHealthAlertsCount() == null ? alerts.size() : anamnesis.getHealthAlertsCount().intValue(),
                     alerts,
@@ -380,6 +476,39 @@ public class StudentService {
                 student.getCreatedAt(),
                 student.getUpdatedAt(),
                 anamnesisDto
+        );
+    }
+
+    private AnamnesisHistoryItemResponse toHistoryItemResponse(StudentAnamnesis anamnesis) {
+        List<String> alerts = HealthAlertExtractor.extractAlerts(anamnesis.getMedicalHistory());
+        return new AnamnesisHistoryItemResponse(
+                anamnesis.getId(),
+                anamnesis.getPrimaryGoal(),
+                anamnesis.getPrimaryGoalOther(),
+                anamnesis.getSecondaryGoal(),
+                anamnesis.getFocusBodyArea(),
+                anamnesis.getWeeklyAvailability(),
+                anamnesis.getIntendedWeeklyFrequency() == null ? 0 : anamnesis.getIntendedWeeklyFrequency().intValue(),
+                toAssessmentResponse(anamnesis),
+                anamnesis.isHasHealthAlerts(),
+                anamnesis.getHealthAlertsCount() == null ? alerts.size() : anamnesis.getHealthAlertsCount().intValue(),
+                alerts,
+                anamnesis.getTermsVersion(),
+                anamnesis.getSignedAt(),
+                anamnesis.getCreatedAt(),
+                anamnesis.getUpdatedAt()
+        );
+    }
+
+    private StudentDetailResponse.AssessmentResponse toAssessmentResponse(StudentAnamnesis anamnesis) {
+        return new StudentDetailResponse.AssessmentResponse(
+                anamnesis.getWeightKg(),
+                anamnesis.getHeightCm(),
+                anamnesis.getBodyFatPercentage(),
+                anamnesis.getMuscleMassKg(),
+                anamnesis.getBloodPressure(),
+                anamnesis.getRestingHeartRate() == null ? null : anamnesis.getRestingHeartRate().intValue(),
+                anamnesis.getProfessionalNotes()
         );
     }
 

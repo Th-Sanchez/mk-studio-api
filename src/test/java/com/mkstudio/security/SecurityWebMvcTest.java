@@ -26,12 +26,19 @@ import com.mkstudio.common.GlobalExceptionHandler;
 import com.mkstudio.config.SecurityConfig;
 import com.mkstudio.health.HealthController;
 import com.mkstudio.student.AdminStudentController;
+import com.mkstudio.student.Gender;
+import com.mkstudio.student.PrimaryGoal;
 import com.mkstudio.student.PublicRegistrationController;
 import com.mkstudio.student.StudentService;
+import com.mkstudio.student.StudentStatus;
 import com.mkstudio.student.dto.PagedResponse;
+import com.mkstudio.student.dto.StudentDetailResponse;
 import com.mkstudio.student.dto.StudentPdfResult;
 import com.mkstudio.student.dto.StudentSummaryCountsResponse;
 import com.mkstudio.terms.TermsController;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -273,6 +280,89 @@ class SecurityWebMvcTest {
                 eq(AuditAction.STUDENT_DELETED),
                 eq(studentId),
                 isNull(),
+                any(),
+                isNull()
+        );
+    }
+
+    @Test
+    void adminReassessmentEndpointsRequireAdminScopeAndRecordAuditLog() throws Exception {
+        UUID studentId = UUID.randomUUID();
+        UUID anamnesisId = UUID.randomUUID();
+
+        mockMvc.perform(get("/api/admin/students/{id}/anamnesis", studentId))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/admin/students/{id}/anamnesis", studentId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"weightKg\":62.8}"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/admin/students/{id}/anamnesis", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_USER"))))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/admin/students/{id}/anamnesis", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_USER")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"weightKg\":62.8}"))
+                .andExpect(status().isForbidden());
+
+        when(studentService.listAnamnesisHistory(studentId)).thenReturn(List.of());
+        mockMvc.perform(get("/api/admin/students/{id}/anamnesis", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$").isArray());
+
+        StudentDetailResponse createdResponse = new StudentDetailResponse(
+                studentId,
+                "Maria Silva",
+                LocalDate.of(1995, 5, 10),
+                31,
+                Gender.FEMALE,
+                "11987654321",
+                "maria@exemplo.com",
+                null,
+                null,
+                StudentStatus.ACTIVE,
+                Instant.now(),
+                Instant.now(),
+                new StudentDetailResponse.AnamnesisDetailResponse(
+                        anamnesisId,
+                        null,
+                        null,
+                        PrimaryGoal.MUSCLE_HYPERTROPHY,
+                        null,
+                        null,
+                        null,
+                        "Manhãs",
+                        4,
+                        new StudentDetailResponse.AssessmentResponse(
+                                new BigDecimal("62.8"), null, null, null, null, null, "Reavaliação"
+                        ),
+                        false,
+                        0,
+                        List.of(),
+                        null,
+                        Instant.now(),
+                        Instant.now()
+                )
+        );
+
+        when(studentService.createReassessment(eq(studentId), any())).thenReturn(createdResponse);
+
+        mockMvc.perform(post("/api/admin/students/{id}/anamnesis", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"weightKg\":62.8,\"professionalNotes\":\"Reavaliação\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.latestAnamnesis.id").value(anamnesisId.toString()))
+                .andExpect(jsonPath("$.latestAnamnesis.physicalAssessment.weightKg").value(62.8));
+
+        verify(auditLogService).record(
+                eq(AuditAction.REASSESSMENT_CREATED),
+                eq(studentId),
+                eq(anamnesisId),
                 any(),
                 isNull()
         );

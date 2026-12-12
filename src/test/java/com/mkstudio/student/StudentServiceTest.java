@@ -10,6 +10,8 @@ import static org.mockito.Mockito.when;
 
 import com.mkstudio.common.ConflictException;
 import com.mkstudio.common.ResourceNotFoundException;
+import com.mkstudio.student.dto.AnamnesisHistoryItemResponse;
+import com.mkstudio.student.dto.CreateReassessmentRequest;
 import com.mkstudio.student.dto.PagedResponse;
 import com.mkstudio.student.dto.PublicRegistrationRequest;
 import com.mkstudio.student.dto.PublicRegistrationResponse;
@@ -398,6 +400,146 @@ class StudentServiceTest {
         UUID missingId = UUID.randomUUID();
         when(studentRepository.findById(missingId)).thenReturn(Optional.empty());
         assertThatThrownBy(() -> studentService.exportPdf(missingId))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void listAnamnesisHistoryReturnsOrderedItemsAndThrowsWhenStudentMissing() {
+        UUID studentId = UUID.randomUUID();
+        Student student = buildStudentEntity(studentId, "Maria Silva", "11987654321");
+
+        StudentAnamnesis newer = buildAnamnesisEntity(UUID.randomUUID(), student, medicalHistoryWithAlerts());
+        newer.setCreatedAt(Instant.parse("2026-12-12T12:00:00Z"));
+        newer.setWeightKg(new BigDecimal("62.8"));
+        newer.setHeightCm(new BigDecimal("168.0"));
+        newer.setProfessionalNotes("Reavaliação 30 dias");
+
+        StudentAnamnesis older = buildAnamnesisEntity(UUID.randomUUID(), student, medicalHistoryWithAlerts());
+        older.setCreatedAt(Instant.parse("2026-11-12T12:00:00Z"));
+        older.setWeightKg(new BigDecimal("64.5"));
+        older.setHeightCm(new BigDecimal("168.0"));
+
+        when(studentRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(anamnesisRepository.findAllByStudentIdOrderByCreatedAtDesc(studentId))
+                .thenReturn(List.of(newer, older));
+
+        List<AnamnesisHistoryItemResponse> history = studentService.listAnamnesisHistory(studentId);
+        assertThat(history).hasSize(2);
+        assertThat(history.get(0).id()).isEqualTo(newer.getId());
+        assertThat(history.get(0).physicalAssessment().weightKg()).isEqualByComparingTo("62.8");
+        assertThat(history.get(0).physicalAssessment().professionalNotes()).isEqualTo("Reavaliação 30 dias");
+        assertThat(history.get(0).hasHealthAlerts()).isTrue();
+        assertThat(history.get(1).id()).isEqualTo(older.getId());
+        assertThat(history.get(1).physicalAssessment().weightKg()).isEqualByComparingTo("64.5");
+
+        UUID missingId = UUID.randomUUID();
+        when(studentRepository.findById(missingId)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> studentService.listAnamnesisHistory(missingId))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void createReassessmentInheritsMedicalAndConsentAndOverridesAssessmentAndGoals() {
+        UUID studentId = UUID.randomUUID();
+        Student student = buildStudentEntity(studentId, "Maria Silva", "11987654321");
+        StudentAnamnesis initial = buildAnamnesisEntity(UUID.randomUUID(), student, medicalHistoryWithAlerts());
+        Instant baseCreatedAt = Instant.now().plusSeconds(60);
+        initial.setCreatedAt(baseCreatedAt);
+
+        when(studentRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(anamnesisRepository.findFirstByStudentIdOrderByCreatedAtDesc(studentId))
+                .thenReturn(Optional.of(initial));
+        when(anamnesisRepository.save(any(StudentAnamnesis.class))).thenAnswer(inv -> {
+            StudentAnamnesis a = inv.getArgument(0);
+            if (a.getId() == null) {
+                a.setId(UUID.randomUUID());
+            }
+            return a;
+        });
+
+        CreateReassessmentRequest request = new CreateReassessmentRequest(
+                new BigDecimal("62.5"),
+                new BigDecimal("168.0"),
+                new BigDecimal("20.5"),
+                new BigDecimal("28.8"),
+                " 115/75 ",
+                62,
+                "  Evolução consistente  ",
+                PrimaryGoal.STRENGTH_GAIN,
+                null,
+                "Resistência",
+                "Superiores",
+                " Noites ",
+                5
+        );
+
+        StudentDetailResponse response = studentService.createReassessment(studentId, request);
+
+        ArgumentCaptor<StudentAnamnesis> captor = ArgumentCaptor.forClass(StudentAnamnesis.class);
+        verify(anamnesisRepository).save(captor.capture());
+        StudentAnamnesis saved = captor.getValue();
+
+        assertThat(saved.getMedicalHistory()).isSameAs(initial.getMedicalHistory());
+        assertThat(saved.getPhysicalActivityHistory()).isSameAs(initial.getPhysicalActivityHistory());
+        assertThat(saved.getSignatureImage()).isEqualTo(initial.getSignatureImage());
+        assertThat(saved.getSignedAt()).isEqualTo(initial.getSignedAt());
+        assertThat(saved.isHasHealthAlerts()).isTrue();
+        assertThat(saved.getCreatedAt()).isAfter(baseCreatedAt);
+
+        assertThat(saved.getPrimaryGoal()).isEqualTo(PrimaryGoal.STRENGTH_GAIN);
+        assertThat(saved.getSecondaryGoal()).isEqualTo("Resistência");
+        assertThat(saved.getFocusBodyArea()).isEqualTo("Superiores");
+        assertThat(saved.getWeeklyAvailability()).isEqualTo("Noites");
+        assertThat(saved.getIntendedWeeklyFrequency()).isEqualTo((short) 5);
+        assertThat(saved.getWeightKg()).isEqualByComparingTo("62.5");
+        assertThat(saved.getBloodPressure()).isEqualTo("115/75");
+        assertThat(saved.getRestingHeartRate()).isEqualTo((short) 62);
+        assertThat(saved.getProfessionalNotes()).isEqualTo("Evolução consistente");
+
+        assertThat(response.latestAnamnesis()).isNotNull();
+        assertThat(response.latestAnamnesis().primaryGoal()).isEqualTo(PrimaryGoal.STRENGTH_GAIN);
+        assertThat(response.latestAnamnesis().physicalAssessment().weightKg()).isEqualByComparingTo("62.5");
+    }
+
+    @Test
+    void createReassessmentValidatesEmptyMetricsOtherGoalAndMissingInitialAnamnesis() {
+        UUID studentId = UUID.randomUUID();
+        Student student = buildStudentEntity(studentId, "Maria Silva", "11987654321");
+        StudentAnamnesis initial = buildAnamnesisEntity(UUID.randomUUID(), student, cleanMedicalHistory());
+
+        when(studentRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(anamnesisRepository.findFirstByStudentIdOrderByCreatedAtDesc(studentId))
+                .thenReturn(Optional.of(initial));
+
+        CreateReassessmentRequest emptyMetrics = new CreateReassessmentRequest(
+                null, null, null, null, "   ", null, "  ",
+                null, null, null, null, null, null
+        );
+        assertThatThrownBy(() -> studentService.createReassessment(studentId, emptyMetrics))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("ao menos uma métrica");
+
+        CreateReassessmentRequest otherWithoutDescription = new CreateReassessmentRequest(
+                new BigDecimal("63.0"), null, null, null, null, null, null,
+                PrimaryGoal.OTHER, "   ", null, null, null, null
+        );
+        assertThatThrownBy(() -> studentService.createReassessment(studentId, otherWithoutDescription))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Outros");
+
+        when(anamnesisRepository.findFirstByStudentIdOrderByCreatedAtDesc(studentId))
+                .thenReturn(Optional.empty());
+        CreateReassessmentRequest validMetrics = new CreateReassessmentRequest(
+                new BigDecimal("63.0"), null, null, null, null, null, null,
+                null, null, null, null, null, null
+        );
+        assertThatThrownBy(() -> studentService.createReassessment(studentId, validMetrics))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("anamnese inicial");
+
+        UUID missingId = UUID.randomUUID();
+        when(studentRepository.findById(missingId)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> studentService.createReassessment(missingId, validMetrics))
                 .isInstanceOf(ResourceNotFoundException.class);
     }
 
