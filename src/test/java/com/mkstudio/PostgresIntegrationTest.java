@@ -13,6 +13,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.jayway.jsonpath.JsonPath;
 import com.mkstudio.audit.AuditLogRepository;
+import com.mkstudio.auth.PasswordResetToken;
+import com.mkstudio.auth.PasswordResetTokenRepository;
 import com.mkstudio.common.ConflictException;
 import com.mkstudio.student.Gender;
 import com.mkstudio.student.PrimaryGoal;
@@ -33,9 +35,15 @@ import com.mkstudio.student.dto.StudentSummaryCountsResponse;
 import com.mkstudio.student.model.MedicalHistory;
 import com.mkstudio.student.model.PhysicalActivityHistory;
 import com.mkstudio.student.model.YesNoDetail;
+import com.mkstudio.user.User;
+import com.mkstudio.user.UserRepository;
+import com.mkstudio.user.UserRole;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,6 +54,7 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.testcontainers.junit.jupiter.Container;
@@ -77,6 +86,15 @@ class PostgresIntegrationTest {
     private AuditLogRepository auditLogRepository;
 
     @Autowired
+    private UserRepository userRepository;
+
+    @Autowired
+    private PasswordResetTokenRepository passwordResetTokenRepository;
+
+    @Autowired
+    private PasswordEncoder passwordEncoder;
+
+    @Autowired
     private JdbcTemplate jdbcTemplate;
 
     @BeforeEach
@@ -91,7 +109,7 @@ class PostgresIntegrationTest {
                 "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank",
                 String.class
         );
-        assertThat(versions).contains("1", "2", "3");
+        assertThat(versions).contains("1", "2", "3", "4");
 
         String token = loginAsAdmin("198.51.100.10");
         assertThat(token).isNotBlank();
@@ -299,6 +317,114 @@ class PostgresIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content[?(@.action == 'REASSESSMENT_CREATED')].anamnesisId")
                         .value(org.hamcrest.Matchers.hasItem(newAnamnesisId)));
+    }
+
+    @Test
+    void passwordChangeAndResetFlowWorksEndToEndAgainstRealPostgres() throws Exception {
+        User testUser = new User();
+        testUser.setName("Instrutor Teste");
+        testUser.setEmail("reset-test@mkstudio.local");
+        testUser.setPasswordHash(passwordEncoder.encode("SenhaInicial123"));
+        testUser.setRole(UserRole.ADMIN);
+        User savedUser = userRepository.save(testUser);
+
+        try {
+            MvcResult loginResult = mockMvc.perform(post("/api/auth/login")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.40");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"email\":\"reset-test@mkstudio.local\",\"password\":\"SenhaInicial123\"}"))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String token = JsonPath.read(loginResult.getResponse().getContentAsString(), "$.accessToken");
+
+            // Troca de senha autenticada
+            mockMvc.perform(post("/api/auth/change-password")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"currentPassword\":\"SenhaInicial123\",\"newPassword\":\"SenhaTrocada456\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.message").value("Senha alterada com sucesso."));
+
+            // Senha antiga deixa de funcionar e nova passa a funcionar
+            mockMvc.perform(post("/api/auth/login")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.41");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"email\":\"reset-test@mkstudio.local\",\"password\":\"SenhaInicial123\"}"))
+                    .andExpect(status().isUnauthorized());
+
+            mockMvc.perform(post("/api/auth/login")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.42");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"email\":\"reset-test@mkstudio.local\",\"password\":\"SenhaTrocada456\"}"))
+                    .andExpect(status().isOk());
+
+            // Solicitação de recuperação cria registro hash na tabela password_reset_tokens
+            mockMvc.perform(post("/api/auth/forgot-password")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.43");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"email\":\"reset-test@mkstudio.local\"}"))
+                    .andExpect(status().isOk());
+
+            Integer tokenCount = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM password_reset_tokens WHERE user_id = ? AND LENGTH(token_hash) = 64",
+                    Integer.class,
+                    savedUser.getId()
+            );
+            assertThat(tokenCount).isEqualTo(1);
+
+            // Simula token conhecido recebido por e-mail e executa reset completo
+            String rawResetToken = "known-integration-reset-token";
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(rawResetToken.getBytes(StandardCharsets.UTF_8));
+            PasswordResetToken knownToken = new PasswordResetToken();
+            knownToken.setUser(savedUser);
+            knownToken.setTokenHash(HexFormat.of().formatHex(digest));
+            knownToken.setExpiresAt(Instant.now().plusSeconds(1800));
+            passwordResetTokenRepository.save(knownToken);
+
+            mockMvc.perform(post("/api/auth/reset-password")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.44");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"token\":\"" + rawResetToken + "\",\"newPassword\":\"SenhaResetada789\"}"))
+                    .andExpect(status().isOk());
+
+            // Token usado não pode ser reutilizado
+            mockMvc.perform(post("/api/auth/reset-password")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.45");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"token\":\"" + rawResetToken + "\",\"newPassword\":\"OutraSenha999\"}"))
+                    .andExpect(status().isBadRequest());
+
+            // Login com a senha redefinida funciona
+            mockMvc.perform(post("/api/auth/login")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.46");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"email\":\"reset-test@mkstudio.local\",\"password\":\"SenhaResetada789\"}"))
+                    .andExpect(status().isOk());
+        } finally {
+            userRepository.deleteById(savedUser.getId());
+        }
     }
 
     private String loginAsAdmin(String remoteAddr) throws Exception {

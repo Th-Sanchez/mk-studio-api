@@ -20,6 +20,7 @@ import com.mkstudio.audit.AdminAuditLogController;
 import com.mkstudio.audit.AuditAction;
 import com.mkstudio.audit.AuditLogService;
 import com.mkstudio.auth.AuthController;
+import com.mkstudio.auth.AuthMessageResponse;
 import com.mkstudio.auth.AuthService;
 import com.mkstudio.auth.LoginResponse;
 import com.mkstudio.common.GlobalExceptionHandler;
@@ -366,6 +367,42 @@ class SecurityWebMvcTest {
                 any(),
                 isNull()
         );
+    }
+
+    @Test
+    void passwordEndpointsEnforceAuthenticationAndAllowPublicResetFlow() throws Exception {
+        mockMvc.perform(post("/api/auth/change-password")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentPassword\":\"admin123\",\"newPassword\":\"NovaSenha123\"}"))
+                .andExpect(status().isUnauthorized());
+
+        when(authService.changePassword(any(), any()))
+                .thenReturn(new AuthMessageResponse("Senha alterada com sucesso."));
+
+        mockMvc.perform(post("/api/auth/change-password")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentPassword\":\"admin123\",\"newPassword\":\"NovaSenha123\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.message").value("Senha alterada com sucesso."));
+
+        when(authService.requestPasswordReset(any()))
+                .thenReturn(new AuthMessageResponse("Instruções enviadas."));
+
+        mockMvc.perform(post("/api/auth/forgot-password")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"personal@mkstudio.com\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.message").value("Instruções enviadas."));
+
+        when(authService.resetPassword(any()))
+                .thenReturn(new AuthMessageResponse("Senha redefinida com sucesso."));
+
+        mockMvc.perform(post("/api/auth/reset-password")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"token\":\"tok-123\",\"newPassword\":\"NovaSenha123\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.message").value("Senha redefinida com sucesso."));
     }
 
     private static LoginResponse stubLoginResponse() {

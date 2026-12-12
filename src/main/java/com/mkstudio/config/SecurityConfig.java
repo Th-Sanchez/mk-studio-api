@@ -48,6 +48,18 @@ public class SecurityConfig {
     @Value("${app.rate-limit.login.window-minutes:5}")
     private long loginWindowMinutes;
 
+    @Value("${app.rate-limit.forgot-password.max-requests:5}")
+    private int forgotPasswordMaxRequests;
+
+    @Value("${app.rate-limit.forgot-password.window-minutes:15}")
+    private long forgotPasswordWindowMinutes;
+
+    @Value("${app.rate-limit.reset-password.max-requests:10}")
+    private int resetPasswordMaxRequests;
+
+    @Value("${app.rate-limit.reset-password.window-minutes:15}")
+    private long resetPasswordWindowMinutes;
+
     @Value("${app.rate-limit.registration.max-requests:5}")
     private int registrationMaxRequests;
 
@@ -68,7 +80,13 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                        .requestMatchers("/api/health", "/api/public/**", "/api/auth/**").permitAll()
+                        .requestMatchers("/api/health", "/api/public/**").permitAll()
+                        .requestMatchers(
+                                HttpMethod.POST,
+                                "/api/auth/login",
+                                "/api/auth/forgot-password",
+                                "/api/auth/reset-password"
+                        ).permitAll()
                         .requestMatchers("/api/admin/**").hasAuthority("SCOPE_ADMIN")
                         .anyRequest().authenticated()
                 )
@@ -82,6 +100,10 @@ public class SecurityConfig {
                 List.of(
                         new RateLimitFilter.Rule("login", "POST", "/api/auth/login",
                                 loginMaxRequests, Duration.ofMinutes(loginWindowMinutes)),
+                        new RateLimitFilter.Rule("forgot-password", "POST", "/api/auth/forgot-password",
+                                forgotPasswordMaxRequests, Duration.ofMinutes(forgotPasswordWindowMinutes)),
+                        new RateLimitFilter.Rule("reset-password", "POST", "/api/auth/reset-password",
+                                resetPasswordMaxRequests, Duration.ofMinutes(resetPasswordWindowMinutes)),
                         new RateLimitFilter.Rule("registration", "POST", "/api/public/registrations",
                                 registrationMaxRequests, Duration.ofMinutes(registrationWindowMinutes))
                 ),
