@@ -31,6 +31,12 @@ public class User {
     @Column(nullable = false, length = 30)
     private UserRole role = UserRole.ADMIN;
 
+    @Column(name = "failed_login_attempts", nullable = false)
+    private short failedLoginAttempts = 0;
+
+    @Column(name = "locked_until")
+    private Instant lockedUntil;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -90,6 +96,31 @@ public class User {
 
     public void setRole(UserRole role) {
         this.role = role;
+    }
+
+    public short getFailedLoginAttempts() {
+        return failedLoginAttempts;
+    }
+
+    public void setFailedLoginAttempts(short failedLoginAttempts) {
+        this.failedLoginAttempts = failedLoginAttempts;
+    }
+
+    public Instant getLockedUntil() {
+        return lockedUntil;
+    }
+
+    public void setLockedUntil(Instant lockedUntil) {
+        this.lockedUntil = lockedUntil;
+    }
+
+    public boolean isLockedAt(Instant now) {
+        return lockedUntil != null && lockedUntil.isAfter(now);
+    }
+
+    public void resetLoginLockout() {
+        this.failedLoginAttempts = 0;
+        this.lockedUntil = null;
     }
 
     public Instant getCreatedAt() {

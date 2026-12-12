@@ -109,7 +109,7 @@ class PostgresIntegrationTest {
                 "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank",
                 String.class
         );
-        assertThat(versions).contains("1", "2", "3", "4", "5");
+        assertThat(versions).contains("1", "2", "3", "4", "5", "6");
 
         String token = loginAsAdmin("198.51.100.10");
         assertThat(token).isNotBlank();
@@ -460,6 +460,90 @@ class PostgresIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content[?(@.action == 'STUDENT_DATA_EXPORTED')].details")
                         .value(org.hamcrest.Matchers.hasItem(org.hamcrest.Matchers.containsString("dados-titular-"))));
+    }
+
+    @Test
+    void accountLocksAfterConsecutiveFailedLoginsAcrossIpsAndUnlocksOnPasswordReset() throws Exception {
+        User testUser = new User();
+        testUser.setName("Admin Lockout Teste");
+        testUser.setEmail("lockout-test@mkstudio.local");
+        testUser.setPasswordHash(passwordEncoder.encode("SenhaForte123"));
+        testUser.setRole(UserRole.ADMIN);
+        User savedUser = userRepository.save(testUser);
+
+        try {
+            // 4 tentativas inválidas em IPs distintos (não aciona rate limit de IP) -> 401
+            for (int i = 1; i <= 4; i++) {
+                String remoteAddr = "198.51.100." + (60 + i);
+                mockMvc.perform(post("/api/auth/login")
+                                .with(req -> {
+                                    req.setRemoteAddr(remoteAddr);
+                                    return req;
+                                })
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"email\":\"lockout-test@mkstudio.local\",\"password\":\"Errada123\"}"))
+                        .andExpect(status().isUnauthorized());
+            }
+
+            // 5a tentativa inválida bloqueia a conta -> 423 Locked com Retry-After
+            mockMvc.perform(post("/api/auth/login")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.65");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"email\":\"lockout-test@mkstudio.local\",\"password\":\"Errada123\"}"))
+                    .andExpect(status().isLocked())
+                    .andExpect(header().exists("Retry-After"))
+                    .andExpect(jsonPath("$.status").value(423));
+
+            // Mesmo com a senha correta e outro IP, conta permanece bloqueada -> 423
+            mockMvc.perform(post("/api/auth/login")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.66");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"email\":\"lockout-test@mkstudio.local\",\"password\":\"SenhaForte123\"}"))
+                    .andExpect(status().isLocked());
+
+            // Redefinição de senha desbloqueia imediatamente a conta
+            String rawResetToken = "lockout-unlock-reset-token";
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(rawResetToken.getBytes(StandardCharsets.UTF_8));
+            PasswordResetToken resetToken = new PasswordResetToken();
+            resetToken.setUser(savedUser);
+            resetToken.setTokenHash(HexFormat.of().formatHex(digest));
+            resetToken.setExpiresAt(Instant.now().plusSeconds(1800));
+            passwordResetTokenRepository.save(resetToken);
+
+            mockMvc.perform(post("/api/auth/reset-password")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.67");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"token\":\"" + rawResetToken + "\",\"newPassword\":\"SenhaNova456\"}"))
+                    .andExpect(status().isOk());
+
+            mockMvc.perform(post("/api/auth/login")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.68");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"email\":\"lockout-test@mkstudio.local\",\"password\":\"SenhaNova456\"}"))
+                    .andExpect(status().isOk());
+
+            Integer attempts = jdbcTemplate.queryForObject(
+                    "SELECT failed_login_attempts FROM users WHERE id = ?",
+                    Integer.class,
+                    savedUser.getId()
+            );
+            assertThat(attempts).isZero();
+        } finally {
+            userRepository.deleteById(savedUser.getId());
+        }
     }
 
     private String loginAsAdmin(String remoteAddr) throws Exception {

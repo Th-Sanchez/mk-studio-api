@@ -8,11 +8,14 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.Authentication;
@@ -29,6 +32,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AuthService {
 
+    private static final Logger log = LoggerFactory.getLogger(AuthService.class);
     private static final Pattern HAS_LETTER = Pattern.compile(".*[A-Za-z].*");
     private static final Pattern HAS_DIGIT = Pattern.compile(".*\\d.*");
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
@@ -41,6 +45,8 @@ public class AuthService {
     private final long jwtExpirationSeconds;
     private final long passwordResetExpirationMinutes;
     private final String frontendBaseUrl;
+    private final int maxFailedLoginAttempts;
+    private final long loginLockoutDurationMinutes;
 
     public AuthService(
             UserRepository userRepository,
@@ -50,7 +56,9 @@ public class AuthService {
             PasswordResetNotifier passwordResetNotifier,
             @Value("${app.security.jwt-expiration-seconds}") long jwtExpirationSeconds,
             @Value("${app.security.password-reset-expiration-minutes:30}") long passwordResetExpirationMinutes,
-            @Value("${app.frontend.base-url:http://localhost:5173}") String frontendBaseUrl
+            @Value("${app.frontend.base-url:http://localhost:5173}") String frontendBaseUrl,
+            @Value("${app.security.login-lockout.max-failed-attempts:5}") int maxFailedLoginAttempts,
+            @Value("${app.security.login-lockout.duration-minutes:15}") long loginLockoutDurationMinutes
     ) {
         this.userRepository = userRepository;
         this.tokenRepository = tokenRepository;
@@ -60,18 +68,61 @@ public class AuthService {
         this.jwtExpirationSeconds = jwtExpirationSeconds;
         this.passwordResetExpirationMinutes = passwordResetExpirationMinutes;
         this.frontendBaseUrl = normalizeBaseUrl(frontendBaseUrl);
+        this.maxFailedLoginAttempts = Math.max(1, maxFailedLoginAttempts);
+        this.loginLockoutDurationMinutes = Math.max(1L, loginLockoutDurationMinutes);
     }
 
+    @Transactional(noRollbackFor = {BadCredentialsException.class, AccountLockedException.class})
     public LoginResponse login(LoginRequest request) {
         String email = NormalizationUtils.normalizeEmail(request.email());
         User user = userRepository.findByEmailIgnoreCase(email)
                 .orElseThrow(() -> new BadCredentialsException("E-mail ou senha inválidos."));
 
+        Instant now = Instant.now();
+        if (user.isLockedAt(now)) {
+            long retryAfterSeconds = Math.max(1L, (Duration.between(now, user.getLockedUntil()).toMillis() + 999L) / 1000L);
+            log.warn(
+                    "Tentativa de login em conta temporariamente bloqueada: email={}, retryAfterSeconds={}",
+                    user.getEmail(),
+                    retryAfterSeconds
+            );
+            throw new AccountLockedException(buildLockoutMessage(retryAfterSeconds), retryAfterSeconds);
+        }
+
+        boolean lockoutCleared = false;
+        if (user.getLockedUntil() != null) {
+            user.resetLoginLockout();
+            lockoutCleared = true;
+        }
+
         if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+            int attempts = user.getFailedLoginAttempts() + 1;
+            user.setFailedLoginAttempts((short) attempts);
+
+            if (attempts >= maxFailedLoginAttempts) {
+                long lockSeconds = loginLockoutDurationMinutes * 60L;
+                Instant lockedUntil = now.plusSeconds(lockSeconds);
+                user.setLockedUntil(lockedUntil);
+                userRepository.save(user);
+                log.warn(
+                        "Conta bloqueada temporariamente após {} falhas consecutivas de login: email={}, lockedUntil={}",
+                        attempts,
+                        user.getEmail(),
+                        lockedUntil
+                );
+                throw new AccountLockedException(buildLockoutMessage(lockSeconds), lockSeconds);
+            }
+
+            userRepository.save(user);
+            log.warn("Falha de login ({}/{}) para email={}", attempts, maxFailedLoginAttempts, user.getEmail());
             throw new BadCredentialsException("E-mail ou senha inválidos.");
         }
 
-        Instant now = Instant.now();
+        if (lockoutCleared || user.getFailedLoginAttempts() > 0 || user.getLockedUntil() != null) {
+            user.resetLoginLockout();
+            userRepository.save(user);
+        }
+
         JwtClaimsSet claims = JwtClaimsSet.builder()
                 .issuer("mk-studio-api")
                 .issuedAt(now)
@@ -113,6 +164,7 @@ public class AuthService {
         }
 
         user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
+        user.resetLoginLockout();
         userRepository.save(user);
         tokenRepository.markAllUnusedAsUsedByUserId(user.getId(), Instant.now());
 
@@ -170,8 +222,8 @@ public class AuthService {
 
         User user = resetToken.getUser();
         user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
+        user.resetLoginLockout();
         userRepository.save(user);
-
         resetToken.setUsedAt(now);
         tokenRepository.save(resetToken);
         tokenRepository.markAllUnusedAsUsedByUserId(user.getId(), now);
@@ -247,5 +299,12 @@ public class AuthService {
             trimmed = trimmed.substring(0, trimmed.length() - 1);
         }
         return trimmed.isEmpty() ? "http://localhost:5173" : trimmed;
+    }
+
+    private static String buildLockoutMessage(long retryAfterSeconds) {
+        long minutes = Math.max(1L, (retryAfterSeconds + 59L) / 60L);
+        String unit = minutes == 1L ? "minuto" : "minutos";
+        return "Conta temporariamente bloqueada após múltiplas tentativas inválidas. "
+                + "Tente novamente em " + minutes + " " + unit + " ou redefina sua senha.";
     }
 }

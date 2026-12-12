@@ -21,6 +21,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -56,7 +57,9 @@ class AuthServiceTest {
                 notifier,
                 3600L,
                 30L,
-                "https://mkstudio.vercel.app/"
+                "https://mkstudio.vercel.app/",
+                3,
+                15L
         );
     }
 
@@ -145,10 +148,14 @@ class AuthServiceTest {
         validToken.setExpiresAt(Instant.now().plusSeconds(600));
 
         when(tokenRepository.findByTokenHash(tokenHash)).thenReturn(Optional.of(validToken));
+        user.setFailedLoginAttempts((short) 3);
+        user.setLockedUntil(Instant.now().plusSeconds(900));
 
         AuthMessageResponse okResp = authService.resetPassword(new ResetPasswordRequest(rawToken, "NovaSenha789"));
         assertThat(okResp.message()).contains("redefinida com sucesso");
         assertThat(passwordEncoder.matches("NovaSenha789", user.getPasswordHash())).isTrue();
+        assertThat(user.getFailedLoginAttempts()).isZero();
+        assertThat(user.getLockedUntil()).isNull();
         assertThat(validToken.getUsedAt()).isNotNull();
         verify(tokenRepository).markAllUnusedAsUsedByUserId(eq(userId), any(Instant.class));
 
@@ -173,6 +180,53 @@ class AuthServiceTest {
         assertThatThrownBy(() -> authService.resetPassword(new ResetPasswordRequest("missing-token", "OutraSenha999")))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("inválido ou expirado");
+    }
+
+    @Test
+    void loginLocksAccountAfterMaxFailedAttemptsAndRejectsEvenCorrectPasswordWhileLocked() {
+        User user = buildUser(UUID.randomUUID(), "admin@mkstudio.local", "SenhaCerta123");
+        when(userRepository.findByEmailIgnoreCase("admin@mkstudio.local")).thenReturn(Optional.of(user));
+
+        assertThatThrownBy(() -> authService.login(new LoginRequest("admin@mkstudio.local", "errada1")))
+                .isInstanceOf(BadCredentialsException.class);
+        assertThat(user.getFailedLoginAttempts()).isEqualTo((short) 1);
+        assertThat(user.getLockedUntil()).isNull();
+
+        assertThatThrownBy(() -> authService.login(new LoginRequest("admin@mkstudio.local", "errada2")))
+                .isInstanceOf(BadCredentialsException.class);
+        assertThat(user.getFailedLoginAttempts()).isEqualTo((short) 2);
+        assertThat(user.getLockedUntil()).isNull();
+
+        assertThatThrownBy(() -> authService.login(new LoginRequest("admin@mkstudio.local", "errada3")))
+                .isInstanceOf(AccountLockedException.class)
+                .satisfies(ex -> assertThat(((AccountLockedException) ex).getRetryAfterSeconds()).isEqualTo(900L));
+        assertThat(user.getFailedLoginAttempts()).isEqualTo((short) 3);
+        assertThat(user.getLockedUntil()).isAfter(Instant.now().plusSeconds(850));
+
+        assertThatThrownBy(() -> authService.login(new LoginRequest("admin@mkstudio.local", "SenhaCerta123")))
+                .isInstanceOf(AccountLockedException.class)
+                .hasMessageContaining("bloqueada");
+        verify(jwtEncoder, never()).encode(any());
+    }
+
+    @Test
+    void loginResetsCounterAfterSuccessfulLoginAndAllowsLoginOnceLockoutExpires() {
+        User user = buildUser(UUID.randomUUID(), "admin@mkstudio.local", "SenhaCerta123");
+        user.setFailedLoginAttempts((short) 2);
+        user.setLockedUntil(Instant.now().minusSeconds(10));
+        when(userRepository.findByEmailIgnoreCase("admin@mkstudio.local")).thenReturn(Optional.of(user));
+
+        Jwt encodedJwt = Jwt.withTokenValue("tok-reset-ok")
+                .header("alg", "HS256")
+                .subject(user.getId().toString())
+                .build();
+        when(jwtEncoder.encode(any())).thenReturn(encodedJwt);
+
+        LoginResponse response = authService.login(new LoginRequest("admin@mkstudio.local", "SenhaCerta123"));
+        assertThat(response.accessToken()).isEqualTo("tok-reset-ok");
+        assertThat(user.getFailedLoginAttempts()).isZero();
+        assertThat(user.getLockedUntil()).isNull();
+        verify(userRepository).save(user);
     }
 
     private User buildUser(UUID id, String email, String rawPassword) {

@@ -19,6 +19,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.mkstudio.audit.AdminAuditLogController;
 import com.mkstudio.audit.AuditAction;
 import com.mkstudio.audit.AuditLogService;
+import com.mkstudio.auth.AccountLockedException;
 import com.mkstudio.auth.AuthController;
 import com.mkstudio.auth.AuthMessageResponse;
 import com.mkstudio.auth.AuthService;
@@ -501,6 +502,27 @@ class SecurityWebMvcTest {
                 .andExpect(status().isOk())
                 .andExpect(header().string("Strict-Transport-Security", containsString("max-age=31536000")))
                 .andExpect(header().string("Strict-Transport-Security", containsString("includeSubDomains")));
+    }
+
+    @Test
+    void lockedAccountReturns423WithRetryAfterAndCorsHeaders() throws Exception {
+        when(authService.login(any()))
+                .thenThrow(new AccountLockedException("Conta temporariamente bloqueada.", 900L));
+
+        mockMvc.perform(post("/api/auth/login")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.88");
+                            return req;
+                        })
+                        .header("Origin", "http://localhost:5173")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"admin@mkstudio.local\",\"password\":\"errada\"}"))
+                .andExpect(status().isLocked())
+                .andExpect(header().string("Retry-After", "900"))
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"))
+                .andExpect(header().string("Access-Control-Expose-Headers", containsString("Retry-After")))
+                .andExpect(jsonPath("$.status").value(423))
+                .andExpect(jsonPath("$.message").value("Conta temporariamente bloqueada."));
     }
 
     private static LoginResponse stubLoginResponse() {

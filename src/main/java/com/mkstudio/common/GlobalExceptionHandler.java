@@ -1,9 +1,11 @@
 package com.mkstudio.common;
 
+import com.mkstudio.auth.AccountLockedException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -57,6 +59,17 @@ public class GlobalExceptionHandler {
                 HttpStatus.UNAUTHORIZED.getReasonPhrase(),
                 ex.getMessage()
         ));
+    }
+
+    @ExceptionHandler(AccountLockedException.class)
+    public ResponseEntity<ApiError> handleAccountLocked(AccountLockedException ex) {
+        return ResponseEntity.status(HttpStatus.LOCKED)
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.getRetryAfterSeconds()))
+                .body(ApiError.of(
+                        HttpStatus.LOCKED.value(),
+                        HttpStatus.LOCKED.getReasonPhrase(),
+                        ex.getMessage()
+                ));
     }
 
     @ExceptionHandler(ResourceNotFoundException.class)
