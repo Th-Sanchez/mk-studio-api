@@ -21,6 +21,7 @@ import com.mkstudio.health.HealthController;
 import com.mkstudio.student.AdminStudentController;
 import com.mkstudio.student.PublicRegistrationController;
 import com.mkstudio.student.StudentService;
+import com.mkstudio.student.dto.StudentPdfResult;
 import com.mkstudio.student.dto.StudentSummaryCountsResponse;
 import com.mkstudio.terms.TermsController;
 import java.util.UUID;
@@ -169,6 +170,30 @@ class SecurityWebMvcTest {
                 .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"))
                 .andExpect(header().string("Access-Control-Expose-Headers", containsString("Retry-After")))
                 .andExpect(jsonPath("$.status").value(429));
+    }
+
+    @Test
+    void adminPdfEndpointRequiresAdminScopeAndReturnsPdfWithCorsExposedHeader() throws Exception {
+        UUID studentId = UUID.randomUUID();
+
+        mockMvc.perform(get("/api/admin/students/{id}/pdf", studentId))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/admin/students/{id}/pdf", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_USER"))))
+                .andExpect(status().isForbidden());
+
+        when(studentService.exportPdf(studentId))
+                .thenReturn(new StudentPdfResult("%PDF-1.4\n".getBytes(), "anamnese-maria.pdf"));
+
+        mockMvc.perform(get("/api/admin/students/{id}/pdf", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))
+                        .header("Origin", "http://localhost:5173"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", "application/pdf"))
+                .andExpect(header().string("Content-Disposition", containsString("anamnese-maria.pdf")))
+                .andExpect(header().string("Cache-Control", containsString("no-store")))
+                .andExpect(header().string("Access-Control-Expose-Headers", containsString("Content-Disposition")));
     }
 
     private static LoginResponse stubLoginResponse() {

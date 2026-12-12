@@ -15,6 +15,7 @@ import com.mkstudio.student.dto.PublicRegistrationRequest;
 import com.mkstudio.student.dto.PublicRegistrationResponse;
 import com.mkstudio.student.dto.StudentDetailResponse;
 import com.mkstudio.student.dto.StudentListItemResponse;
+import com.mkstudio.student.dto.StudentPdfResult;
 import com.mkstudio.student.dto.StudentSummaryCountsResponse;
 import com.mkstudio.student.dto.UpdateAssessmentRequest;
 import com.mkstudio.student.dto.UpdateStudentRequest;
@@ -49,7 +50,7 @@ class StudentServiceTest {
 
     @BeforeEach
     void setUp() {
-        studentService = new StudentService(studentRepository, anamnesisRepository);
+        studentService = new StudentService(studentRepository, anamnesisRepository, new StudentPdfService());
     }
 
     @Test
@@ -377,6 +378,26 @@ class StudentServiceTest {
         UUID missingId = UUID.randomUUID();
         when(studentRepository.existsById(missingId)).thenReturn(false);
         assertThatThrownBy(() -> studentService.deleteStudent(missingId))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void exportPdfGeneratesResultAndThrowsWhenNotFound() {
+        UUID studentId = UUID.fromString("abcdef12-0000-0000-0000-000000000000");
+        Student student = buildStudentEntity(studentId, "Maria Silva", "11987654321");
+        StudentAnamnesis anamnesis = buildAnamnesisEntity(UUID.randomUUID(), student, cleanMedicalHistory());
+
+        when(studentRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(anamnesisRepository.findFirstByStudentIdOrderByCreatedAtDesc(studentId))
+                .thenReturn(Optional.of(anamnesis));
+
+        StudentPdfResult result = studentService.exportPdf(studentId);
+        assertThat(result.filename()).isEqualTo("anamnese-maria-silva-abcdef.pdf");
+        assertThat(result.content()).startsWith(new byte[]{'%', 'P', 'D', 'F', '-'});
+
+        UUID missingId = UUID.randomUUID();
+        when(studentRepository.findById(missingId)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> studentService.exportPdf(missingId))
                 .isInstanceOf(ResourceNotFoundException.class);
     }
 

@@ -3,13 +3,19 @@ package com.mkstudio.student;
 import com.mkstudio.student.dto.PagedResponse;
 import com.mkstudio.student.dto.StudentDetailResponse;
 import com.mkstudio.student.dto.StudentListItemResponse;
+import com.mkstudio.student.dto.StudentPdfResult;
 import com.mkstudio.student.dto.StudentSummaryCountsResponse;
 import com.mkstudio.student.dto.UpdateAssessmentRequest;
 import com.mkstudio.student.dto.UpdateStudentRequest;
 import com.mkstudio.student.dto.UpdateStudentStatusRequest;
 import jakarta.validation.Valid;
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -50,6 +56,19 @@ public class AdminStudentController {
     @GetMapping("/{id}")
     public StudentDetailResponse getDetail(@PathVariable UUID id) {
         return studentService.getDetail(id);
+    }
+
+    @GetMapping(value = "/{id}/pdf", produces = MediaType.APPLICATION_PDF_VALUE)
+    public ResponseEntity<byte[]> exportPdf(@PathVariable UUID id) {
+        StudentPdfResult pdf = studentService.exportPdf(id);
+        ContentDisposition disposition = ContentDisposition.attachment()
+                .filename(pdf.filename(), StandardCharsets.UTF_8)
+                .build();
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .body(pdf.content());
     }
 
     @PutMapping("/{id}")

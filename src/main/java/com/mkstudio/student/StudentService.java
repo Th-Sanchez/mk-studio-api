@@ -8,6 +8,7 @@ import com.mkstudio.student.dto.PublicRegistrationRequest;
 import com.mkstudio.student.dto.PublicRegistrationResponse;
 import com.mkstudio.student.dto.StudentDetailResponse;
 import com.mkstudio.student.dto.StudentListItemResponse;
+import com.mkstudio.student.dto.StudentPdfResult;
 import com.mkstudio.student.dto.StudentSummaryCountsResponse;
 import com.mkstudio.student.dto.UpdateAssessmentRequest;
 import com.mkstudio.student.dto.UpdateStudentRequest;
@@ -31,13 +32,16 @@ public class StudentService {
 
     private final StudentRepository studentRepository;
     private final StudentAnamnesisRepository anamnesisRepository;
+    private final StudentPdfService studentPdfService;
 
     public StudentService(
             StudentRepository studentRepository,
-            StudentAnamnesisRepository anamnesisRepository
+            StudentAnamnesisRepository anamnesisRepository,
+            StudentPdfService studentPdfService
     ) {
         this.studentRepository = studentRepository;
         this.anamnesisRepository = anamnesisRepository;
+        this.studentPdfService = studentPdfService;
     }
 
     @Transactional
@@ -217,6 +221,16 @@ public class StudentService {
                 .orElse(null);
 
         return toDetailResponse(student, anamnesis);
+    }
+
+    @Transactional(readOnly = true)
+    public StudentPdfResult exportPdf(UUID studentId) {
+        Student student = findStudentOrThrow(studentId);
+        StudentAnamnesis anamnesis = anamnesisRepository
+                .findFirstByStudentIdOrderByCreatedAtDesc(studentId)
+                .orElse(null);
+        byte[] content = studentPdfService.generateAnamnesisPdf(student, anamnesis);
+        return new StudentPdfResult(content, studentPdfService.buildFilename(student));
     }
 
     @Transactional
