@@ -2,6 +2,10 @@ package com.mkstudio.security;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -12,6 +16,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.mkstudio.audit.AdminAuditLogController;
+import com.mkstudio.audit.AuditAction;
+import com.mkstudio.audit.AuditLogService;
 import com.mkstudio.auth.AuthController;
 import com.mkstudio.auth.AuthService;
 import com.mkstudio.auth.LoginResponse;
@@ -21,9 +28,11 @@ import com.mkstudio.health.HealthController;
 import com.mkstudio.student.AdminStudentController;
 import com.mkstudio.student.PublicRegistrationController;
 import com.mkstudio.student.StudentService;
+import com.mkstudio.student.dto.PagedResponse;
 import com.mkstudio.student.dto.StudentPdfResult;
 import com.mkstudio.student.dto.StudentSummaryCountsResponse;
 import com.mkstudio.terms.TermsController;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -40,7 +49,8 @@ import org.springframework.test.web.servlet.MockMvc;
         TermsController.class,
         AuthController.class,
         PublicRegistrationController.class,
-        AdminStudentController.class
+        AdminStudentController.class,
+        AdminAuditLogController.class
 })
 @Import({SecurityConfig.class, ClientIpResolver.class, GlobalExceptionHandler.class})
 @TestPropertySource(properties = {
@@ -57,6 +67,9 @@ class SecurityWebMvcTest {
 
     @MockitoBean
     private StudentService studentService;
+
+    @MockitoBean
+    private AuditLogService auditLogService;
 
     @Test
     void publicHealthEndpointIsAccessibleWithoutAuth() throws Exception {
@@ -194,6 +207,75 @@ class SecurityWebMvcTest {
                 .andExpect(header().string("Content-Disposition", containsString("anamnese-maria.pdf")))
                 .andExpect(header().string("Cache-Control", containsString("no-store")))
                 .andExpect(header().string("Access-Control-Expose-Headers", containsString("Content-Disposition")));
+    }
+
+    @Test
+    void adminAuditLogsEndpointRequiresAdminScope() throws Exception {
+        mockMvc.perform(get("/api/admin/audit-logs"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/admin/audit-logs")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_USER"))))
+                .andExpect(status().isForbidden());
+
+        when(auditLogService.list(null, null, 0, 20))
+                .thenReturn(new PagedResponse<>(List.of(), 0, 20, 0, 0));
+
+        mockMvc.perform(get("/api/admin/audit-logs")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").isArray());
+    }
+
+    @Test
+    void studentHealthAccessAndMutationsRecordAuditLogs() throws Exception {
+        UUID studentId = UUID.randomUUID();
+        UUID adminId = UUID.randomUUID();
+
+        mockMvc.perform(get("/api/admin/students/{id}", studentId)
+                        .with(jwt()
+                                .jwt(j -> j.subject(adminId.toString())
+                                        .claim("email", "personal@mkstudio.com")
+                                        .claim("name", "Personal MK"))
+                                .authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk());
+
+        verify(auditLogService).record(
+                eq(AuditAction.STUDENT_VIEWED),
+                eq(studentId),
+                isNull(),
+                argThat(actor -> adminId.equals(actor.userId())
+                        && "personal@mkstudio.com".equals(actor.email())
+                        && "Personal MK".equals(actor.name())),
+                isNull()
+        );
+
+        when(studentService.exportPdf(studentId))
+                .thenReturn(new StudentPdfResult("%PDF-1.4\n".getBytes(), "anamnese.pdf"));
+
+        mockMvc.perform(get("/api/admin/students/{id}/pdf", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk());
+
+        verify(auditLogService).record(
+                eq(AuditAction.STUDENT_PDF_EXPORTED),
+                eq(studentId),
+                isNull(),
+                any(),
+                eq("filename=anamnese.pdf")
+        );
+
+        mockMvc.perform(delete("/api/admin/students/{id}", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isNoContent());
+
+        verify(auditLogService).record(
+                eq(AuditAction.STUDENT_DELETED),
+                eq(studentId),
+                isNull(),
+                any(),
+                isNull()
+        );
     }
 
     private static LoginResponse stubLoginResponse() {

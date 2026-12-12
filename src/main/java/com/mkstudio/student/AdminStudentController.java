@@ -1,5 +1,9 @@
 package com.mkstudio.student;
 
+import com.mkstudio.audit.AuditAction;
+import com.mkstudio.audit.AuditActor;
+import com.mkstudio.audit.AuditLogService;
+import com.mkstudio.security.ClientIpResolver;
 import com.mkstudio.student.dto.PagedResponse;
 import com.mkstudio.student.dto.StudentDetailResponse;
 import com.mkstudio.student.dto.StudentListItemResponse;
@@ -8,6 +12,7 @@ import com.mkstudio.student.dto.StudentSummaryCountsResponse;
 import com.mkstudio.student.dto.UpdateAssessmentRequest;
 import com.mkstudio.student.dto.UpdateStudentRequest;
 import com.mkstudio.student.dto.UpdateStudentStatusRequest;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
@@ -16,6 +21,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -32,9 +38,17 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminStudentController {
 
     private final StudentService studentService;
+    private final AuditLogService auditLogService;
+    private final ClientIpResolver clientIpResolver;
 
-    public AdminStudentController(StudentService studentService) {
+    public AdminStudentController(
+            StudentService studentService,
+            AuditLogService auditLogService,
+            ClientIpResolver clientIpResolver
+    ) {
         this.studentService = studentService;
+        this.auditLogService = auditLogService;
+        this.clientIpResolver = clientIpResolver;
     }
 
     @GetMapping("/summary")
@@ -54,13 +68,30 @@ public class AdminStudentController {
     }
 
     @GetMapping("/{id}")
-    public StudentDetailResponse getDetail(@PathVariable UUID id) {
-        return studentService.getDetail(id);
+    public StudentDetailResponse getDetail(
+            @PathVariable UUID id,
+            Authentication authentication,
+            HttpServletRequest httpRequest
+    ) {
+        StudentDetailResponse detail = studentService.getDetail(id);
+        auditLogService.record(AuditAction.STUDENT_VIEWED, id, null, actor(authentication, httpRequest), null);
+        return detail;
     }
 
     @GetMapping(value = "/{id}/pdf", produces = MediaType.APPLICATION_PDF_VALUE)
-    public ResponseEntity<byte[]> exportPdf(@PathVariable UUID id) {
+    public ResponseEntity<byte[]> exportPdf(
+            @PathVariable UUID id,
+            Authentication authentication,
+            HttpServletRequest httpRequest
+    ) {
         StudentPdfResult pdf = studentService.exportPdf(id);
+        auditLogService.record(
+                AuditAction.STUDENT_PDF_EXPORTED,
+                id,
+                null,
+                actor(authentication, httpRequest),
+                "filename=" + pdf.filename()
+        );
         ContentDisposition disposition = ContentDisposition.attachment()
                 .filename(pdf.filename(), StandardCharsets.UTF_8)
                 .build();
@@ -74,31 +105,74 @@ public class AdminStudentController {
     @PutMapping("/{id}")
     public StudentDetailResponse updateStudent(
             @PathVariable UUID id,
-            @Valid @RequestBody UpdateStudentRequest request
+            @Valid @RequestBody UpdateStudentRequest request,
+            Authentication authentication,
+            HttpServletRequest httpRequest
     ) {
-        return studentService.updateStudent(id, request);
+        StudentDetailResponse updated = studentService.updateStudent(id, request);
+        auditLogService.record(
+                AuditAction.STUDENT_UPDATED,
+                id,
+                null,
+                actor(authentication, httpRequest),
+                "status=" + request.status()
+        );
+        return updated;
     }
 
     @PutMapping("/{id}/anamnesis/{anamnesisId}/assessment")
     public StudentDetailResponse updateAssessment(
             @PathVariable UUID id,
             @PathVariable UUID anamnesisId,
-            @Valid @RequestBody UpdateAssessmentRequest request
+            @Valid @RequestBody UpdateAssessmentRequest request,
+            Authentication authentication,
+            HttpServletRequest httpRequest
     ) {
-        return studentService.updateAssessment(id, anamnesisId, request);
+        StudentDetailResponse updated = studentService.updateAssessment(id, anamnesisId, request);
+        auditLogService.record(
+                AuditAction.ASSESSMENT_UPDATED,
+                id,
+                anamnesisId,
+                actor(authentication, httpRequest),
+                null
+        );
+        return updated;
     }
 
     @PatchMapping("/{id}/status")
     public StudentDetailResponse updateStatus(
             @PathVariable UUID id,
-            @Valid @RequestBody UpdateStudentStatusRequest request
+            @Valid @RequestBody UpdateStudentStatusRequest request,
+            Authentication authentication,
+            HttpServletRequest httpRequest
     ) {
-        return studentService.updateStatus(id, request.status());
+        StudentDetailResponse updated = studentService.updateStatus(id, request.status());
+        auditLogService.record(
+                AuditAction.STUDENT_STATUS_UPDATED,
+                id,
+                null,
+                actor(authentication, httpRequest),
+                "status=" + request.status()
+        );
+        return updated;
     }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void deleteStudent(@PathVariable UUID id) {
+    public void deleteStudent(
+            @PathVariable UUID id,
+            Authentication authentication,
+            HttpServletRequest httpRequest
+    ) {
         studentService.deleteStudent(id);
+        auditLogService.record(AuditAction.STUDENT_DELETED, id, null, actor(authentication, httpRequest), null);
+    }
+
+    private AuditActor actor(Authentication authentication, HttpServletRequest request) {
+        return AuditActor.from(
+                authentication,
+                clientIpResolver.resolve(request),
+                request.getHeader("User-Agent")
+        );
     }
 }
