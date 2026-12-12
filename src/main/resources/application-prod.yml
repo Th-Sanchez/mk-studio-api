@@ -28,6 +28,8 @@ app:
     jwt-secret: ${JWT_SECRET}
     # Render (edge Cloudflare) garante que o primeiro IP do X-Forwarded-For e o do cliente real.
     trust-forwarded-for: ${APP_TRUST_FORWARDED_FOR:true}
+    # Render termina TLS na borda e encaminha HTTP internamente; garante header HSTS nas respostas.
+    hsts-always: ${APP_HSTS_ALWAYS:true}
   admin:
     email: ${APP_ADMIN_EMAIL}
     password: ${APP_ADMIN_PASSWORD}

@@ -476,6 +476,33 @@ class SecurityWebMvcTest {
         );
     }
 
+    @Test
+    void responsesIncludeHardenedSecurityHeaders() throws Exception {
+        mockMvc.perform(get("/api/health"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(header().string("X-Frame-Options", "DENY"))
+                .andExpect(header().string("Referrer-Policy", "no-referrer"))
+                .andExpect(header().string(
+                        "Content-Security-Policy",
+                        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+                ))
+                .andExpect(header().string(
+                        "Permissions-Policy",
+                        "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+                ))
+                .andExpect(header().doesNotExist("Strict-Transport-Security"));
+
+        mockMvc.perform(get("/api/health")
+                        .with(req -> {
+                            req.setSecure(true);
+                            return req;
+                        }))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Strict-Transport-Security", containsString("max-age=31536000")))
+                .andExpect(header().string("Strict-Transport-Security", containsString("includeSubDomains")));
+    }
+
     private static LoginResponse stubLoginResponse() {
         return new LoginResponse(
                 "fake-token",
