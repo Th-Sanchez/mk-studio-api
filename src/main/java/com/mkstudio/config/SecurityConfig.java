@@ -1,5 +1,6 @@
 package com.mkstudio.config;
 
+import com.mkstudio.observability.RequestIdFilter;
 import com.mkstudio.security.ClientIpResolver;
 import com.mkstudio.security.RateLimitFilter;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
@@ -134,8 +135,8 @@ public class SecurityConfig {
         CorsConfiguration configuration = new CorsConfiguration();
         configuration.setAllowedOrigins(origins);
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept"));
-        configuration.setExposedHeaders(List.of("Retry-After", "Content-Disposition"));
+        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", RequestIdFilter.HEADER));
+        configuration.setExposedHeaders(List.of("Retry-After", "Content-Disposition", RequestIdFilter.HEADER));
         // Autenticação via header Authorization (Bearer), sem cookies: credenciais CORS não são necessárias.
         configuration.setAllowCredentials(false);
 

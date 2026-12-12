@@ -26,6 +26,7 @@ import com.mkstudio.auth.LoginResponse;
 import com.mkstudio.common.GlobalExceptionHandler;
 import com.mkstudio.config.SecurityConfig;
 import com.mkstudio.health.HealthController;
+import com.mkstudio.observability.RequestIdFilter;
 import com.mkstudio.student.AdminStudentController;
 import com.mkstudio.student.Gender;
 import com.mkstudio.student.PrimaryGoal;
@@ -60,7 +61,7 @@ import org.springframework.test.web.servlet.MockMvc;
         AdminStudentController.class,
         AdminAuditLogController.class
 })
-@Import({SecurityConfig.class, ClientIpResolver.class, GlobalExceptionHandler.class})
+@Import({SecurityConfig.class, ClientIpResolver.class, GlobalExceptionHandler.class, RequestIdFilter.class})
 @TestPropertySource(properties = {
         "app.rate-limit.login.max-requests=2",
         "app.rate-limit.login.window-minutes=5"
@@ -159,6 +160,28 @@ class SecurityWebMvcTest {
                 .andExpect(status().isOk())
                 .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"))
                 .andExpect(header().doesNotExist("Access-Control-Allow-Credentials"));
+    }
+
+    @Test
+    void unauthenticatedAdminRequestStillReturnsRequestId() throws Exception {
+        mockMvc.perform(get("/api/admin/students").header("X-Request-Id", "req-401"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("X-Request-Id", "req-401"));
+    }
+
+    @Test
+    void corsAllowsAndExposesRequestIdHeader() throws Exception {
+        mockMvc.perform(options("/api/auth/login")
+                        .header("Origin", "http://localhost:5173")
+                        .header("Access-Control-Request-Method", "POST")
+                        .header("Access-Control-Request-Headers", "X-Request-Id"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Headers", containsString("X-Request-Id")));
+
+        mockMvc.perform(get("/api/health").header("Origin", "http://localhost:5173"))
+                .andExpect(status().isOk())
+                .andExpect(header().exists("X-Request-Id"))
+                .andExpect(header().string("Access-Control-Expose-Headers", containsString("X-Request-Id")));
     }
 
     @Test
