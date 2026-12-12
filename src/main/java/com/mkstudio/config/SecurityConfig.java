@@ -113,6 +113,7 @@ public class SecurityConfig {
         configuration.setAllowedOrigins(origins);
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept"));
+        configuration.setExposedHeaders(List.of("Retry-After"));
         // Autenticação via header Authorization (Bearer), sem cookies: credenciais CORS não são necessárias.
         configuration.setAllowCredentials(false);
 

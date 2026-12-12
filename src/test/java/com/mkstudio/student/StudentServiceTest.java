@@ -1,0 +1,522 @@
+package com.mkstudio.student;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.mkstudio.common.ConflictException;
+import com.mkstudio.common.ResourceNotFoundException;
+import com.mkstudio.student.dto.PagedResponse;
+import com.mkstudio.student.dto.PublicRegistrationRequest;
+import com.mkstudio.student.dto.PublicRegistrationResponse;
+import com.mkstudio.student.dto.StudentDetailResponse;
+import com.mkstudio.student.dto.StudentListItemResponse;
+import com.mkstudio.student.dto.StudentSummaryCountsResponse;
+import com.mkstudio.student.dto.UpdateAssessmentRequest;
+import com.mkstudio.student.dto.UpdateStudentRequest;
+import com.mkstudio.student.model.MedicalHistory;
+import com.mkstudio.student.model.PhysicalActivityHistory;
+import com.mkstudio.student.model.YesNoDetail;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
+
+@ExtendWith(MockitoExtension.class)
+class StudentServiceTest {
+
+    @Mock
+    private StudentRepository studentRepository;
+
+    @Mock
+    private StudentAnamnesisRepository anamnesisRepository;
+
+    private StudentService studentService;
+
+    @BeforeEach
+    void setUp() {
+        studentService = new StudentService(studentRepository, anamnesisRepository);
+    }
+
+    @Test
+    void registerNormalizesPersistsAndExtractsAlerts() {
+        stubSaveGeneratingIds();
+        when(studentRepository.existsByPhone("11987654321")).thenReturn(false);
+
+        String longIp = "1".repeat(80);
+        String longUserAgent = "Mozilla/5.0 ".repeat(35);
+
+        PublicRegistrationRequest request = buildRegistrationRequest(
+                "(11) 98765-4321",
+                "(11) 3333-4444",
+                "12970-000",
+                " sp ",
+                PrimaryGoal.MUSCLE_HYPERTROPHY,
+                null,
+                medicalHistoryWithAlerts(),
+                "data:image/png;base64,abc123"
+        );
+
+        PublicRegistrationResponse response = studentService.register(request, longIp, longUserAgent);
+
+        ArgumentCaptor<Student> studentCaptor = ArgumentCaptor.forClass(Student.class);
+        verify(studentRepository).save(studentCaptor.capture());
+        Student savedStudent = studentCaptor.getValue();
+        assertThat(savedStudent.getFullName()).isEqualTo("Maria Silva");
+        assertThat(savedStudent.getPhone()).isEqualTo("11987654321");
+        assertThat(savedStudent.getEmergencyContactPhone()).isEqualTo("1133334444");
+        assertThat(savedStudent.getAddressZipCode()).isEqualTo("12970000");
+        assertThat(savedStudent.getAddressState()).isEqualTo("SP");
+        assertThat(savedStudent.getEmail()).isEqualTo("maria@exemplo.com");
+        assertThat(savedStudent.getAddressComplement()).isNull();
+        assertThat(savedStudent.getStatus()).isEqualTo(StudentStatus.NEW);
+
+        ArgumentCaptor<StudentAnamnesis> anamnesisCaptor = ArgumentCaptor.forClass(StudentAnamnesis.class);
+        verify(anamnesisRepository).save(anamnesisCaptor.capture());
+        StudentAnamnesis savedAnamnesis = anamnesisCaptor.getValue();
+        assertThat(savedAnamnesis.isHasHealthAlerts()).isTrue();
+        assertThat(savedAnamnesis.getHealthAlertsCount()).isGreaterThan((short) 0);
+        assertThat(savedAnamnesis.getWeightKg()).isEqualByComparingTo("64.5");
+        assertThat(savedAnamnesis.getHeightCm()).isEqualByComparingTo("168.0");
+        assertThat(savedAnamnesis.getBodyFatPercentage()).isEqualByComparingTo("22.5");
+        assertThat(savedAnamnesis.getMuscleMassKg()).isEqualByComparingTo("28.0");
+        assertThat(savedAnamnesis.getBloodPressure()).isEqualTo("120/80");
+        assertThat(savedAnamnesis.getRestingHeartRate()).isEqualTo((short) 68);
+        assertThat(savedAnamnesis.getSignerIp()).hasSize(64);
+        assertThat(savedAnamnesis.getSignerUserAgent()).hasSize(300);
+
+        assertThat(response.studentId()).isNotNull();
+        assertThat(response.anamnesisId()).isNotNull();
+        assertThat(response.fullName()).isEqualTo("Maria Silva");
+        assertThat(response.status()).isEqualTo(StudentStatus.NEW);
+        assertThat(response.signedAt()).isNotNull();
+    }
+
+    @Test
+    void registerThrowsConflictWhenPhoneAlreadyExists() {
+        when(studentRepository.existsByPhone("11987654321")).thenReturn(true);
+
+        PublicRegistrationRequest request = buildRegistrationRequest(
+                "(11) 98765-4321",
+                "(11) 3333-4444",
+                "12970-000",
+                "SP",
+                PrimaryGoal.WEIGHT_LOSS,
+                null,
+                cleanMedicalHistory(),
+                "data:image/png;base64,abc123"
+        );
+
+        assertThatThrownBy(() -> studentService.register(request, "127.0.0.1", "Agent"))
+                .isInstanceOf(ConflictException.class);
+
+        verify(studentRepository, never()).save(any());
+        verify(anamnesisRepository, never()).save(any());
+    }
+
+    @Test
+    void registerThrowsIllegalArgumentWhenPrimaryGoalIsOtherWithoutDescription() {
+        PublicRegistrationRequest request = buildRegistrationRequest(
+                "(11) 98765-4321",
+                "(11) 3333-4444",
+                "12970-000",
+                "SP",
+                PrimaryGoal.OTHER,
+                "   ",
+                cleanMedicalHistory(),
+                "data:image/png;base64,abc123"
+        );
+
+        assertThatThrownBy(() -> studentService.register(request, "127.0.0.1", "Agent"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Outros");
+    }
+
+    @Test
+    void registerRejectsInvalidPhoneZipCodeAndState() {
+        PublicRegistrationRequest invalidPhone = buildRegistrationRequest(
+                "119876543", "(11) 3333-4444", "12970-000", "SP",
+                PrimaryGoal.WEIGHT_LOSS, null, cleanMedicalHistory(), "data:image/png;base64,abc"
+        );
+        PublicRegistrationRequest invalidEmergency = buildRegistrationRequest(
+                "(11) 98765-4321", "123", "12970-000", "SP",
+                PrimaryGoal.WEIGHT_LOSS, null, cleanMedicalHistory(), "data:image/png;base64,abc"
+        );
+        PublicRegistrationRequest invalidZip = buildRegistrationRequest(
+                "(11) 98765-4321", "(11) 3333-4444", "1297000", "SP",
+                PrimaryGoal.WEIGHT_LOSS, null, cleanMedicalHistory(), "data:image/png;base64,abc"
+        );
+        PublicRegistrationRequest invalidState = buildRegistrationRequest(
+                "(11) 98765-4321", "(11) 3333-4444", "12970-000", "1A",
+                PrimaryGoal.WEIGHT_LOSS, null, cleanMedicalHistory(), "data:image/png;base64,abc"
+        );
+
+        assertThatThrownBy(() -> studentService.register(invalidPhone, null, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> studentService.register(invalidEmergency, null, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> studentService.register(invalidZip, null, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> studentService.register(invalidState, null, null))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void registerRejectsInvalidSignatureImage() {
+        PublicRegistrationRequest blankSig = buildRegistrationRequest(
+                "(11) 98765-4321", "(11) 3333-4444", "12970-000", "SP",
+                PrimaryGoal.WEIGHT_LOSS, null, cleanMedicalHistory(), "   "
+        );
+        PublicRegistrationRequest nonDataImageSig = buildRegistrationRequest(
+                "(11) 98765-4321", "(11) 3333-4444", "12970-000", "SP",
+                PrimaryGoal.WEIGHT_LOSS, null, cleanMedicalHistory(), "https://example.com/sig.png"
+        );
+        PublicRegistrationRequest oversizedSig = buildRegistrationRequest(
+                "(11) 98765-4321", "(11) 3333-4444", "12970-000", "SP",
+                PrimaryGoal.WEIGHT_LOSS, null, cleanMedicalHistory(), "data:image/png;base64," + "a".repeat(500_000)
+        );
+
+        assertThatThrownBy(() -> studentService.register(blankSig, null, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> studentService.register(nonDataImageSig, null, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> studentService.register(oversizedSig, null, null))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void getSummaryAggregatesRepositoryCounts() {
+        when(studentRepository.count()).thenReturn(15L);
+        when(studentRepository.countByStatus(StudentStatus.NEW)).thenReturn(4L);
+        when(studentRepository.countByStatus(StudentStatus.ACTIVE)).thenReturn(9L);
+        when(studentRepository.countByStatus(StudentStatus.INACTIVE)).thenReturn(2L);
+        when(studentRepository.countWithHealthAlerts()).thenReturn(3L);
+
+        StudentSummaryCountsResponse summary = studentService.getSummary();
+
+        assertThat(summary.total()).isEqualTo(15L);
+        assertThat(summary.newCount()).isEqualTo(4L);
+        assertThat(summary.activeCount()).isEqualTo(9L);
+        assertThat(summary.inactiveCount()).isEqualTo(2L);
+        assertThat(summary.withHealthAlertsCount()).isEqualTo(3L);
+    }
+
+    @Test
+    void listClampsPaginationNormalizesSearchPatternAndMapsLatestAnamnesis() {
+        UUID studentWithAnamnesisId = UUID.randomUUID();
+        Student s1 = buildStudentEntity(studentWithAnamnesisId, "Maria Silva", "11987654321");
+        StudentAnamnesis a1 = buildAnamnesisEntity(UUID.randomUUID(), s1, medicalHistoryWithAlerts());
+
+        UUID studentWithoutAnamnesisId = UUID.randomUUID();
+        Student s2 = buildStudentEntity(studentWithoutAnamnesisId, "João Souza", "11911112222");
+
+        when(studentRepository.searchStudents(any(), any(), eq(false), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(s1, s2)));
+        when(anamnesisRepository.findLatestByStudentIds(List.of(studentWithAnamnesisId, studentWithoutAnamnesisId)))
+                .thenReturn(List.of(a1));
+
+        PagedResponse<StudentListItemResponse> result = studentService.list("(11) 9876", StudentStatus.NEW, false, -2, 500);
+
+        ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(studentRepository).searchStudents(eq(StudentStatus.NEW), eq("%119876%"), eq(false), pageableCaptor.capture());
+        assertThat(pageableCaptor.getValue().getPageNumber()).isEqualTo(0);
+        assertThat(pageableCaptor.getValue().getPageSize()).isEqualTo(100);
+
+        assertThat(result.content()).hasSize(2);
+        StudentListItemResponse item1 = result.content().get(0);
+        assertThat(item1.hasHealthAlerts()).isTrue();
+        assertThat(item1.healthAlerts()).isNotEmpty();
+
+        StudentListItemResponse item2 = result.content().get(1);
+        assertThat(item2.hasHealthAlerts()).isFalse();
+        assertThat(item2.healthAlerts()).isEmpty();
+        assertThat(item2.primaryGoal()).isNull();
+
+        studentService.list(" Maria ", null, false, 0, 20);
+        verify(studentRepository).searchStudents(eq(null), eq("%maria%"), eq(false), any(Pageable.class));
+
+        studentService.list(null, null, false, 0, 20);
+        verify(studentRepository).searchStudents(eq(null), eq("%"), eq(false), any(Pageable.class));
+    }
+
+    @Test
+    void getDetailReturnsStudentWithAnamnesisAndThrowsWhenNotFound() {
+        UUID studentId = UUID.randomUUID();
+        Student student = buildStudentEntity(studentId, "Maria Silva", "11987654321");
+        StudentAnamnesis anamnesis = buildAnamnesisEntity(UUID.randomUUID(), student, cleanMedicalHistory());
+
+        when(studentRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(anamnesisRepository.findFirstByStudentIdOrderByCreatedAtDesc(studentId)).thenReturn(Optional.of(anamnesis));
+
+        StudentDetailResponse detail = studentService.getDetail(studentId);
+        assertThat(detail.id()).isEqualTo(studentId);
+        assertThat(detail.fullName()).isEqualTo("Maria Silva");
+        assertThat(detail.latestAnamnesis()).isNotNull();
+        assertThat(detail.latestAnamnesis().id()).isEqualTo(anamnesis.getId());
+
+        UUID missingId = UUID.randomUUID();
+        when(studentRepository.findById(missingId)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> studentService.getDetail(missingId))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void updateStudentNormalizesAndRejectsDuplicatePhone() {
+        UUID studentId = UUID.randomUUID();
+        Student existing = buildStudentEntity(studentId, "Maria Silva", "11987654321");
+        when(studentRepository.findById(studentId)).thenReturn(Optional.of(existing));
+        when(anamnesisRepository.findFirstByStudentIdOrderByCreatedAtDesc(studentId)).thenReturn(Optional.empty());
+
+        UpdateStudentRequest updateRequest = new UpdateStudentRequest(
+                "  Maria Atualizada ",
+                LocalDate.of(1995, 5, 10),
+                Gender.FEMALE,
+                "(11) 99999-8888",
+                "  NOVA@EXEMPLO.COM ",
+                new PublicRegistrationRequest.AddressData("12970-000", "Rua B", "45", " ", "Centro", "Piracaia", "sp"),
+                new PublicRegistrationRequest.EmergencyContact("João", "Irmão", "(11) 4444-5555"),
+                StudentStatus.ACTIVE
+        );
+
+        when(studentRepository.existsByPhoneAndIdNot("11999998888", studentId)).thenReturn(false);
+        when(studentRepository.save(any(Student.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        StudentDetailResponse updated = studentService.updateStudent(studentId, updateRequest);
+        assertThat(updated.fullName()).isEqualTo("Maria Atualizada");
+        assertThat(updated.phone()).isEqualTo("11999998888");
+        assertThat(updated.email()).isEqualTo("nova@exemplo.com");
+        assertThat(updated.address().state()).isEqualTo("SP");
+        assertThat(updated.status()).isEqualTo(StudentStatus.ACTIVE);
+
+        when(studentRepository.existsByPhoneAndIdNot("11999998888", studentId)).thenReturn(true);
+        assertThatThrownBy(() -> studentService.updateStudent(studentId, updateRequest))
+                .isInstanceOf(ConflictException.class);
+
+        UUID missingId = UUID.randomUUID();
+        when(studentRepository.findById(missingId)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> studentService.updateStudent(missingId, updateRequest))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void updateAssessmentUpdatesFieldsAndThrowsWhenAnamnesisMissing() {
+        UUID studentId = UUID.randomUUID();
+        UUID anamnesisId = UUID.randomUUID();
+        Student student = buildStudentEntity(studentId, "Maria Silva", "11987654321");
+        StudentAnamnesis anamnesis = buildAnamnesisEntity(anamnesisId, student, cleanMedicalHistory());
+
+        UpdateAssessmentRequest request = new UpdateAssessmentRequest(
+                new BigDecimal("63.0"),
+                new BigDecimal("168.0"),
+                new BigDecimal("21.0"),
+                new BigDecimal("29.0"),
+                " 110/70 ",
+                64,
+                "  Ótima evolução  "
+        );
+
+        when(studentRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(anamnesisRepository.findByIdAndStudentId(anamnesisId, studentId)).thenReturn(Optional.of(anamnesis));
+        when(anamnesisRepository.save(any(StudentAnamnesis.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        StudentDetailResponse result = studentService.updateAssessment(studentId, anamnesisId, request);
+        assertThat(result.latestAnamnesis().physicalAssessment().bloodPressure()).isEqualTo("110/70");
+        assertThat(result.latestAnamnesis().physicalAssessment().professionalNotes()).isEqualTo("Ótima evolução");
+        assertThat(result.latestAnamnesis().physicalAssessment().restingHeartRate()).isEqualTo(64);
+
+        UUID missingAnamnesisId = UUID.randomUUID();
+        when(anamnesisRepository.findByIdAndStudentId(missingAnamnesisId, studentId)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> studentService.updateAssessment(studentId, missingAnamnesisId, request))
+                .isInstanceOf(ResourceNotFoundException.class);
+
+        UUID missingStudentId = UUID.randomUUID();
+        when(studentRepository.findById(missingStudentId)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> studentService.updateAssessment(missingStudentId, anamnesisId, request))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void updateStatusChangesStatusAndThrowsWhenNotFound() {
+        UUID studentId = UUID.randomUUID();
+        Student student = buildStudentEntity(studentId, "Maria Silva", "11987654321");
+        when(studentRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(anamnesisRepository.findFirstByStudentIdOrderByCreatedAtDesc(studentId)).thenReturn(Optional.empty());
+        when(studentRepository.save(any(Student.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        StudentDetailResponse response = studentService.updateStatus(studentId, StudentStatus.INACTIVE);
+        assertThat(response.status()).isEqualTo(StudentStatus.INACTIVE);
+
+        UUID missingId = UUID.randomUUID();
+        when(studentRepository.findById(missingId)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> studentService.updateStatus(missingId, StudentStatus.ACTIVE))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void deleteStudentDeletesExistingAndThrowsWhenNotFound() {
+        UUID studentId = UUID.randomUUID();
+        when(studentRepository.existsById(studentId)).thenReturn(true);
+
+        studentService.deleteStudent(studentId);
+        verify(studentRepository).deleteById(studentId);
+
+        UUID missingId = UUID.randomUUID();
+        when(studentRepository.existsById(missingId)).thenReturn(false);
+        assertThatThrownBy(() -> studentService.deleteStudent(missingId))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    private void stubSaveGeneratingIds() {
+        when(studentRepository.save(any(Student.class))).thenAnswer(inv -> {
+            Student s = inv.getArgument(0);
+            if (s.getId() == null) {
+                s.setId(UUID.randomUUID());
+            }
+            return s;
+        });
+        when(anamnesisRepository.save(any(StudentAnamnesis.class))).thenAnswer(inv -> {
+            StudentAnamnesis a = inv.getArgument(0);
+            if (a.getId() == null) {
+                a.setId(UUID.randomUUID());
+            }
+            return a;
+        });
+    }
+
+    private static PublicRegistrationRequest buildRegistrationRequest(
+            String phone,
+            String emergencyPhone,
+            String zipCode,
+            String state,
+            PrimaryGoal primaryGoal,
+            String primaryGoalOther,
+            MedicalHistory medicalHistory,
+            String signatureImage
+    ) {
+        return new PublicRegistrationRequest(
+                new PublicRegistrationRequest.PersonalData(
+                        "  Maria Silva  ",
+                        LocalDate.of(1995, 5, 10),
+                        Gender.FEMALE,
+                        phone,
+                        "  Maria@Exemplo.COM ",
+                        new PublicRegistrationRequest.AddressData(
+                                zipCode, "Rua Principal", "100", "  ", "Centro", "Piracaia", state
+                        )
+                ),
+                new PublicRegistrationRequest.EmergencyContact("João Silva", "Cônjuge", emergencyPhone),
+                medicalHistory,
+                new PhysicalActivityHistory(
+                        true, "2 anos", true, "Musculação", 3, null, YesNoDetail.no()
+                ),
+                new PublicRegistrationRequest.GoalsAndExpectations(
+                        primaryGoal, primaryGoalOther, "Condicionamento", "Pernas", "Manhãs", 4
+                ),
+                new PublicRegistrationRequest.PhysicalAssessment(
+                        new BigDecimal("64.5"),
+                        new BigDecimal("168.0"),
+                        new BigDecimal("22.5"),
+                        new BigDecimal("28.0"),
+                        "120/80",
+                        68
+                ),
+                new PublicRegistrationRequest.ConsentData(
+                        "v1", true, true, "Maria Silva", signatureImage
+                )
+        );
+    }
+
+    private static MedicalHistory cleanMedicalHistory() {
+        return new MedicalHistory(
+                new MedicalHistory.CurrentConditions(
+                        YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(),
+                        YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(),
+                        YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no()
+                ),
+                new MedicalHistory.FamilyHistory(false, false, false, YesNoDetail.no(), null),
+                new MedicalHistory.LifestyleHabits(false, false, false, SleepQuality.GOOD, new BigDecimal("7.5"), StressLevel.LOW),
+                new MedicalHistory.InjuryHistory(
+                        YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(),
+                        YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(),
+                        YesNoDetail.no()
+                ),
+                new MedicalHistory.MedicationsAndCare(false, null, true, false, YesNoDetail.no(), true)
+        );
+    }
+
+    private static MedicalHistory medicalHistoryWithAlerts() {
+        return new MedicalHistory(
+                new MedicalHistory.CurrentConditions(
+                        YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(),
+                        YesNoDetail.no(), new YesNoDetail(true, "Joelho direito"), YesNoDetail.no(), YesNoDetail.no(),
+                        YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no()
+                ),
+                new MedicalHistory.FamilyHistory(false, false, false, YesNoDetail.no(), null),
+                new MedicalHistory.LifestyleHabits(false, false, false, SleepQuality.GOOD, new BigDecimal("7.0"), StressLevel.LOW),
+                new MedicalHistory.InjuryHistory(
+                        YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(),
+                        YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(),
+                        YesNoDetail.no()
+                ),
+                new MedicalHistory.MedicationsAndCare(true, "Losartana", true, false, YesNoDetail.no(), true)
+        );
+    }
+
+    private static Student buildStudentEntity(UUID id, String fullName, String phone) {
+        Student student = new Student();
+        student.setId(id);
+        student.setFullName(fullName);
+        student.setBirthDate(LocalDate.of(1995, 5, 10));
+        student.setGender(Gender.FEMALE);
+        student.setPhone(phone);
+        student.setEmail("maria@exemplo.com");
+        student.setAddressZipCode("12970000");
+        student.setAddressStreet("Rua A");
+        student.setAddressNumber("10");
+        student.setAddressNeighborhood("Centro");
+        student.setAddressCity("Piracaia");
+        student.setAddressState("SP");
+        student.setEmergencyContactName("João");
+        student.setEmergencyContactRelationship("Irmão");
+        student.setEmergencyContactPhone("1133334444");
+        student.setStatus(StudentStatus.NEW);
+        return student;
+    }
+
+    private static StudentAnamnesis buildAnamnesisEntity(UUID id, Student student, MedicalHistory history) {
+        List<String> alerts = HealthAlertExtractor.extractAlerts(history);
+        StudentAnamnesis anamnesis = new StudentAnamnesis();
+        anamnesis.setId(id);
+        anamnesis.setStudent(student);
+        anamnesis.setMedicalHistory(history);
+        anamnesis.setPhysicalActivityHistory(new PhysicalActivityHistory(
+                true, "1 ano", true, "Caminhada", 3, null, YesNoDetail.no()
+        ));
+        anamnesis.setPrimaryGoal(PrimaryGoal.MUSCLE_HYPERTROPHY);
+        anamnesis.setWeeklyAvailability("Manhãs");
+        anamnesis.setIntendedWeeklyFrequency((short) 4);
+        anamnesis.setHasHealthAlerts(!alerts.isEmpty());
+        anamnesis.setHealthAlertsCount((short) alerts.size());
+        anamnesis.setTermsVersion("v1");
+        anamnesis.setTermsAccepted(true);
+        anamnesis.setLgpdConsentAccepted(true);
+        anamnesis.setSignerName(student.getFullName());
+        anamnesis.setSignatureImage("data:image/png;base64,abc");
+        anamnesis.setSignedAt(Instant.now());
+        return anamnesis;
+    }
+}

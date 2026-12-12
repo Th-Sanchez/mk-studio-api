@@ -1,0 +1,182 @@
+package com.mkstudio.security;
+
+import static org.hamcrest.Matchers.containsString;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.mkstudio.auth.AuthController;
+import com.mkstudio.auth.AuthService;
+import com.mkstudio.auth.LoginResponse;
+import com.mkstudio.common.GlobalExceptionHandler;
+import com.mkstudio.config.SecurityConfig;
+import com.mkstudio.health.HealthController;
+import com.mkstudio.student.AdminStudentController;
+import com.mkstudio.student.PublicRegistrationController;
+import com.mkstudio.student.StudentService;
+import com.mkstudio.student.dto.StudentSummaryCountsResponse;
+import com.mkstudio.terms.TermsController;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+
+@WebMvcTest(controllers = {
+        HealthController.class,
+        TermsController.class,
+        AuthController.class,
+        PublicRegistrationController.class,
+        AdminStudentController.class
+})
+@Import({SecurityConfig.class, ClientIpResolver.class, GlobalExceptionHandler.class})
+@TestPropertySource(properties = {
+        "app.rate-limit.login.max-requests=2",
+        "app.rate-limit.login.window-minutes=5"
+})
+class SecurityWebMvcTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @MockitoBean
+    private AuthService authService;
+
+    @MockitoBean
+    private StudentService studentService;
+
+    @Test
+    void publicHealthEndpointIsAccessibleWithoutAuth() throws Exception {
+        mockMvc.perform(get("/api/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"));
+    }
+
+    @Test
+    void publicTermsEndpointIsAccessibleWithoutAuth() throws Exception {
+        mockMvc.perform(get("/api/public/terms/current"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").isNotEmpty());
+    }
+
+    @Test
+    void publicLoginEndpointIsAccessibleWithoutAuth() throws Exception {
+        when(authService.login(any())).thenReturn(stubLoginResponse());
+
+        mockMvc.perform(post("/api/auth/login")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.1");
+                            return req;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"admin@mkstudio.local\",\"password\":\"admin123\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").value("fake-token"));
+    }
+
+    @Test
+    void adminEndpointsReturn401WithoutAuthentication() throws Exception {
+        mockMvc.perform(get("/api/admin/students/summary"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/admin/students"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(delete("/api/admin/students/{id}", UUID.randomUUID()))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void adminEndpointsReturn403WithoutAdminScope() throws Exception {
+        mockMvc.perform(get("/api/admin/students/summary")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_USER"))))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(delete("/api/admin/students/{id}", UUID.randomUUID())
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_USER"))))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void adminEndpointsAllowJwtWithAdminScope() throws Exception {
+        when(studentService.getSummary()).thenReturn(new StudentSummaryCountsResponse(10, 2, 7, 1, 3));
+
+        mockMvc.perform(get("/api/admin/students/summary")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(10));
+
+        mockMvc.perform(delete("/api/admin/students/{id}", UUID.randomUUID())
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void unknownRouteRequiresAuthentication() throws Exception {
+        mockMvc.perform(get("/api/unknown-route"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void corsPreflightAllowsConfiguredOriginWithoutCredentials() throws Exception {
+        mockMvc.perform(options("/api/auth/login")
+                        .header("Origin", "http://localhost:5173")
+                        .header("Access-Control-Request-Method", "POST"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"))
+                .andExpect(header().doesNotExist("Access-Control-Allow-Credentials"));
+    }
+
+    @Test
+    void rateLimitReturns429WithRetryAfterAndCorsHeaders() throws Exception {
+        when(authService.login(any())).thenReturn(stubLoginResponse());
+
+        String body = "{\"email\":\"admin@mkstudio.local\",\"password\":\"admin123\"}";
+        for (int i = 0; i < 2; i++) {
+            mockMvc.perform(post("/api/auth/login")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.77");
+                                return req;
+                            })
+                            .header("Origin", "http://localhost:5173")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isOk());
+        }
+
+        mockMvc.perform(post("/api/auth/login")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.77");
+                            return req;
+                        })
+                        .header("Origin", "http://localhost:5173")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().exists("Retry-After"))
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"))
+                .andExpect(header().string("Access-Control-Expose-Headers", containsString("Retry-After")))
+                .andExpect(jsonPath("$.status").value(429));
+    }
+
+    private static LoginResponse stubLoginResponse() {
+        return new LoginResponse(
+                "fake-token",
+                "Bearer",
+                86400,
+                new LoginResponse.AuthenticatedUser(UUID.randomUUID(), "Admin", "admin@mkstudio.local", "ADMIN")
+        );
+    }
+}
