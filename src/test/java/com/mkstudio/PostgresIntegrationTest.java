@@ -1,0 +1,344 @@
+package com.mkstudio;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.hasSize;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.jayway.jsonpath.JsonPath;
+import com.mkstudio.audit.AuditLogRepository;
+import com.mkstudio.common.ConflictException;
+import com.mkstudio.student.Gender;
+import com.mkstudio.student.PrimaryGoal;
+import com.mkstudio.student.SleepQuality;
+import com.mkstudio.student.StressLevel;
+import com.mkstudio.student.Student;
+import com.mkstudio.student.StudentAnamnesis;
+import com.mkstudio.student.StudentAnamnesisRepository;
+import com.mkstudio.student.StudentRepository;
+import com.mkstudio.student.StudentService;
+import com.mkstudio.student.StudentStatus;
+import com.mkstudio.student.dto.PagedResponse;
+import com.mkstudio.student.dto.PublicRegistrationRequest;
+import com.mkstudio.student.dto.PublicRegistrationResponse;
+import com.mkstudio.student.dto.StudentDetailResponse;
+import com.mkstudio.student.dto.StudentListItemResponse;
+import com.mkstudio.student.dto.StudentSummaryCountsResponse;
+import com.mkstudio.student.model.MedicalHistory;
+import com.mkstudio.student.model.PhysicalActivityHistory;
+import com.mkstudio.student.model.YesNoDetail;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@Testcontainers(disabledWithoutDocker = true)
+class PostgresIntegrationTest {
+
+    @Container
+    @ServiceConnection
+    static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:17-alpine");
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private StudentService studentService;
+
+    @Autowired
+    private StudentRepository studentRepository;
+
+    @Autowired
+    private StudentAnamnesisRepository anamnesisRepository;
+
+    @Autowired
+    private AuditLogRepository auditLogRepository;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @BeforeEach
+    void cleanDatabase() {
+        auditLogRepository.deleteAll();
+        studentRepository.deleteAll();
+    }
+
+    @Test
+    void flywayMigrationsAndAdminSeederRunAgainstRealPostgres() throws Exception {
+        List<String> versions = jdbcTemplate.queryForList(
+                "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank",
+                String.class
+        );
+        assertThat(versions).contains("1", "2");
+
+        String token = loginAsAdmin("198.51.100.10");
+        assertThat(token).isNotBlank();
+    }
+
+    @Test
+    void persistsJsonbAnamnesisAndExecutesSearchAlertAndSummaryQueries() {
+        PublicRegistrationResponse maria = studentService.register(
+                registrationRequest("Maria Oliveira", "(11) 98765-4321", medicalHistoryWithAlerts()),
+                "203.0.113.10",
+                "JUnit"
+        );
+        studentService.updateStatus(maria.studentId(), StudentStatus.ACTIVE);
+
+        studentService.register(
+                registrationRequest("João Santos", "(11) 91234-5678", cleanMedicalHistory()),
+                "203.0.113.11",
+                "JUnit"
+        );
+
+        PublicRegistrationResponse ana = studentService.register(
+                registrationRequest("Ana Paula", "(11) 97777-8888", medicalHistoryWithAlerts()),
+                "203.0.113.12",
+                "JUnit"
+        );
+        studentService.updateStatus(ana.studentId(), StudentStatus.INACTIVE);
+
+        StudentDetailResponse mariaDetail = studentService.getDetail(maria.studentId());
+        assertThat(mariaDetail.latestAnamnesis()).isNotNull();
+        assertThat(mariaDetail.latestAnamnesis().medicalHistory().currentConditions().jointProblem().details())
+                .isEqualTo("Joelho direito");
+        assertThat(mariaDetail.latestAnamnesis().medicalHistory().medicationsAndCare().medicationsList())
+                .isEqualTo("Losartana");
+        assertThat(mariaDetail.latestAnamnesis().physicalActivityHistory().currentActivity())
+                .isEqualTo("Musculação");
+        assertThat(mariaDetail.latestAnamnesis().hasHealthAlerts()).isTrue();
+        assertThat(mariaDetail.latestAnamnesis().healthAlertsCount()).isEqualTo(2);
+
+        StudentSummaryCountsResponse summary = studentService.getSummary();
+        assertThat(summary.total()).isEqualTo(3);
+        assertThat(summary.newCount()).isEqualTo(1);
+        assertThat(summary.activeCount()).isEqualTo(1);
+        assertThat(summary.inactiveCount()).isEqualTo(1);
+        assertThat(summary.withHealthAlertsCount()).isEqualTo(2);
+
+        PagedResponse<StudentListItemResponse> activeList =
+                studentService.list(null, StudentStatus.ACTIVE, false, 0, 20);
+        assertThat(activeList.totalElements()).isEqualTo(1);
+        assertThat(activeList.content().get(0).fullName()).isEqualTo("Maria Oliveira");
+
+        PagedResponse<StudentListItemResponse> alertsList =
+                studentService.list(null, null, true, 0, 20);
+        assertThat(alertsList.totalElements()).isEqualTo(2);
+
+        PagedResponse<StudentListItemResponse> nameSearch =
+                studentService.list("maria", null, false, 0, 20);
+        assertThat(nameSearch.totalElements()).isEqualTo(1);
+        assertThat(nameSearch.content().get(0).id()).isEqualTo(maria.studentId());
+
+        PagedResponse<StudentListItemResponse> phoneSearch =
+                studentService.list("(11) 91234", null, false, 0, 20);
+        assertThat(phoneSearch.totalElements()).isEqualTo(1);
+        assertThat(phoneSearch.content().get(0).fullName()).isEqualTo("João Santos");
+
+        PublicRegistrationRequest duplicatePhone =
+                registrationRequest("Outra Maria", "11987654321", cleanMedicalHistory());
+        assertThatThrownBy(() -> studentService.register(duplicatePhone, "127.0.0.1", "JUnit"))
+                .isInstanceOf(ConflictException.class);
+    }
+
+    @Test
+    void latestAnamnesisQueriesUseMostRecentRecordPerStudent() {
+        PublicRegistrationResponse created = studentService.register(
+                registrationRequest("Carlos Mendes", "(11) 96666-5555", medicalHistoryWithAlerts()),
+                "203.0.113.20",
+                "JUnit"
+        );
+
+        jdbcTemplate.update(
+                "UPDATE student_anamneses SET created_at = NOW() - INTERVAL '1 day' WHERE id = ?",
+                created.anamnesisId()
+        );
+
+        Student student = studentRepository.findById(created.studentId()).orElseThrow();
+        StudentAnamnesis newerClean = new StudentAnamnesis();
+        newerClean.setStudent(student);
+        newerClean.setMedicalHistory(cleanMedicalHistory());
+        newerClean.setPhysicalActivityHistory(new PhysicalActivityHistory(
+                true, "1 ano", true, "Corrida", 3, null, YesNoDetail.no()
+        ));
+        newerClean.setPrimaryGoal(PrimaryGoal.PHYSICAL_CONDITIONING);
+        newerClean.setWeeklyAvailability("Manhãs");
+        newerClean.setIntendedWeeklyFrequency((short) 3);
+        newerClean.setHasHealthAlerts(false);
+        newerClean.setHealthAlertsCount((short) 0);
+        newerClean.setTermsVersion("v1");
+        newerClean.setTermsAccepted(true);
+        newerClean.setLgpdConsentAccepted(true);
+        newerClean.setSignerName("Carlos Mendes");
+        newerClean.setSignatureImage("data:image/png;base64,abc");
+        newerClean.setSignedAt(Instant.now());
+        anamnesisRepository.save(newerClean);
+
+        assertThat(studentService.getSummary().withHealthAlertsCount()).isZero();
+        assertThat(studentService.list(null, null, true, 0, 20).totalElements()).isZero();
+        StudentDetailResponse detail = studentService.getDetail(created.studentId());
+        assertThat(detail.latestAnamnesis()).isNotNull();
+        assertThat(detail.latestAnamnesis().hasHealthAlerts()).isFalse();
+    }
+
+    @Test
+    void endToEndAuthenticatedFlowRecordsAuditLogsThatSurviveStudentDeletion() throws Exception {
+        String token = loginAsAdmin("198.51.100.20");
+        PublicRegistrationResponse registered = studentService.register(
+                registrationRequest("Fernanda Costa", "(11) 95555-4444", medicalHistoryWithAlerts()),
+                "203.0.113.30",
+                "JUnit"
+        );
+        UUID studentId = registered.studentId();
+
+        mockMvc.perform(get("/api/admin/students/{id}", studentId)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fullName").value("Fernanda Costa"));
+
+        MvcResult pdfResult = mockMvc.perform(get("/api/admin/students/{id}/pdf", studentId)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", "application/pdf"))
+                .andReturn();
+        assertThat(pdfResult.getResponse().getContentAsByteArray()).startsWith(new byte[]{'%', 'P', 'D', 'F', '-'});
+
+        mockMvc.perform(patch("/api/admin/students/{id}/status", studentId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"ACTIVE\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACTIVE"));
+
+        mockMvc.perform(delete("/api/admin/students/{id}", studentId)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(get("/api/admin/audit-logs")
+                        .param("studentId", studentId.toString())
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(4))
+                .andExpect(jsonPath("$.content", hasSize(4)))
+                .andExpect(jsonPath("$.content[0].action").value("STUDENT_DELETED"))
+                .andExpect(jsonPath("$.content[1].action").value("STUDENT_STATUS_UPDATED"))
+                .andExpect(jsonPath("$.content[2].action").value("STUDENT_PDF_EXPORTED"))
+                .andExpect(jsonPath("$.content[3].action").value("STUDENT_VIEWED"));
+    }
+
+    private String loginAsAdmin(String remoteAddr) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/auth/login")
+                        .with(req -> {
+                            req.setRemoteAddr(remoteAddr);
+                            return req;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"admin@mkstudio.local\",\"password\":\"admin123\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        return JsonPath.read(result.getResponse().getContentAsString(), "$.accessToken");
+    }
+
+    private static PublicRegistrationRequest registrationRequest(
+            String fullName,
+            String phone,
+            MedicalHistory medicalHistory
+    ) {
+        return new PublicRegistrationRequest(
+                new PublicRegistrationRequest.PersonalData(
+                        fullName,
+                        LocalDate.of(1994, 4, 20),
+                        Gender.FEMALE,
+                        phone,
+                        "aluno@exemplo.com",
+                        new PublicRegistrationRequest.AddressData(
+                                "12970-000", "Rua Principal", "100", null, "Centro", "Piracaia", "SP"
+                        )
+                ),
+                new PublicRegistrationRequest.EmergencyContact("Contato", "Familiar", "(11) 3333-4444"),
+                medicalHistory,
+                new PhysicalActivityHistory(
+                        true, "2 anos", true, "Musculação", 3, null, YesNoDetail.no()
+                ),
+                new PublicRegistrationRequest.GoalsAndExpectations(
+                        PrimaryGoal.MUSCLE_HYPERTROPHY, null, null, "Pernas", "Manhãs", 4
+                ),
+                new PublicRegistrationRequest.PhysicalAssessment(
+                        new BigDecimal("65.0"),
+                        new BigDecimal("168.0"),
+                        new BigDecimal("22.0"),
+                        new BigDecimal("28.0"),
+                        "120/80",
+                        68
+                ),
+                new PublicRegistrationRequest.ConsentData(
+                        "v1",
+                        true,
+                        true,
+                        fullName,
+                        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+                )
+        );
+    }
+
+    private static MedicalHistory cleanMedicalHistory() {
+        return new MedicalHistory(
+                new MedicalHistory.CurrentConditions(
+                        YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(),
+                        YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(),
+                        YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no()
+                ),
+                new MedicalHistory.FamilyHistory(false, false, false, YesNoDetail.no(), null),
+                new MedicalHistory.LifestyleHabits(
+                        false, false, false, SleepQuality.GOOD, new BigDecimal("7.5"), StressLevel.LOW
+                ),
+                new MedicalHistory.InjuryHistory(
+                        YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(),
+                        YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(),
+                        YesNoDetail.no()
+                ),
+                new MedicalHistory.MedicationsAndCare(false, null, true, false, YesNoDetail.no(), true)
+        );
+    }
+
+    private static MedicalHistory medicalHistoryWithAlerts() {
+        return new MedicalHistory(
+                new MedicalHistory.CurrentConditions(
+                        YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(),
+                        YesNoDetail.no(), new YesNoDetail(true, "Joelho direito"), YesNoDetail.no(),
+                        YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no()
+                ),
+                new MedicalHistory.FamilyHistory(false, false, false, YesNoDetail.no(), null),
+                new MedicalHistory.LifestyleHabits(
+                        false, false, false, SleepQuality.GOOD, new BigDecimal("7.0"), StressLevel.LOW
+                ),
+                new MedicalHistory.InjuryHistory(
+                        YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(),
+                        YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(), YesNoDetail.no(),
+                        YesNoDetail.no()
+                ),
+                new MedicalHistory.MedicationsAndCare(true, "Losartana", true, false, YesNoDetail.no(), true)
+        );
+    }
+}
