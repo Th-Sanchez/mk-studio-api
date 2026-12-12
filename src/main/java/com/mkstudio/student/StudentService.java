@@ -8,6 +8,8 @@ import com.mkstudio.student.dto.CreateReassessmentRequest;
 import com.mkstudio.student.dto.PagedResponse;
 import com.mkstudio.student.dto.PublicRegistrationRequest;
 import com.mkstudio.student.dto.PublicRegistrationResponse;
+import com.mkstudio.student.dto.StudentDataExportResponse;
+import com.mkstudio.student.dto.StudentDataExportResult;
 import com.mkstudio.student.dto.StudentDetailResponse;
 import com.mkstudio.student.dto.StudentListItemResponse;
 import com.mkstudio.student.dto.StudentPdfResult;
@@ -337,6 +339,43 @@ public class StudentService {
         return new StudentPdfResult(content, studentPdfService.buildFilename(student));
     }
 
+    @Transactional(readOnly = true)
+    public StudentDataExportResult exportStudentData(UUID studentId) {
+        Student student = findStudentOrThrow(studentId);
+        List<StudentAnamnesis> anamneses = anamnesisRepository.findAllByStudentIdOrderByCreatedAtDesc(studentId);
+
+        List<StudentDataExportResponse.AnamnesisExport> exportedAnamneses = anamneses.stream()
+                .map(this::toAnamnesisExport)
+                .toList();
+
+        StudentDataExportResponse payload = new StudentDataExportResponse(
+                "1.0",
+                "LGPD (Lei 13.709/2018) - Art. 18, incisos II e V (Acesso e Portabilidade)",
+                Instant.now(),
+                new StudentDataExportResponse.DataControllerInfo("MK Studio", "Piracaia - SP"),
+                new StudentDataExportResponse.StudentPersonalExport(
+                        student.getId(),
+                        student.getFullName(),
+                        student.getBirthDate(),
+                        student.calculateAge(),
+                        student.getGender(),
+                        student.getPhone(),
+                        student.getEmail(),
+                        toAddressResponse(student),
+                        toEmergencyContactResponse(student),
+                        student.getStatus(),
+                        student.getCreatedAt(),
+                        student.getUpdatedAt()
+                ),
+                exportedAnamneses
+        );
+
+        return new StudentDataExportResult(
+                payload,
+                StudentPdfService.buildExportFilename(student, "dados-titular", "json")
+        );
+    }
+
     @Transactional
     public StudentDetailResponse updateStudent(UUID studentId, UpdateStudentRequest request) {
         Student student = findStudentOrThrow(studentId);
@@ -458,20 +497,8 @@ public class StudentService {
                 student.getGender(),
                 student.getPhone(),
                 student.getEmail(),
-                new StudentDetailResponse.AddressResponse(
-                        student.getAddressZipCode(),
-                        student.getAddressStreet(),
-                        student.getAddressNumber(),
-                        student.getAddressComplement(),
-                        student.getAddressNeighborhood(),
-                        student.getAddressCity(),
-                        student.getAddressState()
-                ),
-                new StudentDetailResponse.EmergencyContactResponse(
-                        student.getEmergencyContactName(),
-                        student.getEmergencyContactRelationship(),
-                        student.getEmergencyContactPhone()
-                ),
+                toAddressResponse(student),
+                toEmergencyContactResponse(student),
                 student.getStatus(),
                 student.getCreatedAt(),
                 student.getUpdatedAt(),
@@ -497,6 +524,57 @@ public class StudentService {
                 anamnesis.getSignedAt(),
                 anamnesis.getCreatedAt(),
                 anamnesis.getUpdatedAt()
+        );
+    }
+
+    private StudentDataExportResponse.AnamnesisExport toAnamnesisExport(StudentAnamnesis anamnesis) {
+        List<String> alerts = HealthAlertExtractor.extractAlerts(anamnesis.getMedicalHistory());
+        return new StudentDataExportResponse.AnamnesisExport(
+                anamnesis.getId(),
+                anamnesis.getMedicalHistory(),
+                anamnesis.getPhysicalActivityHistory(),
+                anamnesis.getPrimaryGoal(),
+                anamnesis.getPrimaryGoalOther(),
+                anamnesis.getSecondaryGoal(),
+                anamnesis.getFocusBodyArea(),
+                anamnesis.getWeeklyAvailability(),
+                anamnesis.getIntendedWeeklyFrequency() == null ? 0 : anamnesis.getIntendedWeeklyFrequency().intValue(),
+                toAssessmentResponse(anamnesis),
+                anamnesis.isHasHealthAlerts(),
+                anamnesis.getHealthAlertsCount() == null ? alerts.size() : anamnesis.getHealthAlertsCount().intValue(),
+                alerts,
+                new StudentDataExportResponse.ConsentExport(
+                        anamnesis.getTermsVersion(),
+                        anamnesis.isTermsAccepted(),
+                        anamnesis.isLgpdConsentAccepted(),
+                        anamnesis.getSignerName(),
+                        anamnesis.getSignatureImage(),
+                        anamnesis.getSignedAt(),
+                        anamnesis.getSignerIp(),
+                        anamnesis.getSignerUserAgent()
+                ),
+                anamnesis.getCreatedAt(),
+                anamnesis.getUpdatedAt()
+        );
+    }
+
+    private StudentDetailResponse.AddressResponse toAddressResponse(Student student) {
+        return new StudentDetailResponse.AddressResponse(
+                student.getAddressZipCode(),
+                student.getAddressStreet(),
+                student.getAddressNumber(),
+                student.getAddressComplement(),
+                student.getAddressNeighborhood(),
+                student.getAddressCity(),
+                student.getAddressState()
+        );
+    }
+
+    private StudentDetailResponse.EmergencyContactResponse toEmergencyContactResponse(Student student) {
+        return new StudentDetailResponse.EmergencyContactResponse(
+                student.getEmergencyContactName(),
+                student.getEmergencyContactRelationship(),
+                student.getEmergencyContactPhone()
         );
     }
 

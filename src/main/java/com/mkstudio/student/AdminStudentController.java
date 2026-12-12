@@ -7,6 +7,8 @@ import com.mkstudio.security.ClientIpResolver;
 import com.mkstudio.student.dto.AnamnesisHistoryItemResponse;
 import com.mkstudio.student.dto.CreateReassessmentRequest;
 import com.mkstudio.student.dto.PagedResponse;
+import com.mkstudio.student.dto.StudentDataExportResponse;
+import com.mkstudio.student.dto.StudentDataExportResult;
 import com.mkstudio.student.dto.StudentDetailResponse;
 import com.mkstudio.student.dto.StudentListItemResponse;
 import com.mkstudio.student.dto.StudentPdfResult;
@@ -104,6 +106,30 @@ public class AdminStudentController {
                 .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
                 .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .body(pdf.content());
+    }
+
+    @GetMapping(value = "/{id}/export", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<StudentDataExportResponse> exportData(
+            @PathVariable UUID id,
+            Authentication authentication,
+            HttpServletRequest httpRequest
+    ) {
+        StudentDataExportResult exportResult = studentService.exportStudentData(id);
+        auditLogService.record(
+                AuditAction.STUDENT_DATA_EXPORTED,
+                id,
+                null,
+                actor(authentication, httpRequest),
+                "filename=" + exportResult.filename()
+        );
+        ContentDisposition disposition = ContentDisposition.attachment()
+                .filename(exportResult.filename(), StandardCharsets.UTF_8)
+                .build();
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_JSON)
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .body(exportResult.payload());
     }
 
     @PutMapping("/{id}")

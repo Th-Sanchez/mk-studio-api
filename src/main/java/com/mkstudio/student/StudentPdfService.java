@@ -70,6 +70,10 @@ public class StudentPdfService {
     private static final Font FONT_FOOTER = new Font(Font.HELVETICA, 8, Font.NORMAL, COLOR_STONE);
 
     public String buildFilename(Student student) {
+        return buildExportFilename(student, "anamnese", "pdf");
+    }
+
+    public static String buildExportFilename(Student student, String prefix, String extension) {
         String normalized = Normalizer.normalize(
                         student.getFullName() == null ? "aluno" : student.getFullName(),
                         Normalizer.Form.NFD
@@ -89,7 +93,7 @@ public class StudentPdfService {
         String shortId = student.getId() == null
                 ? "ficha"
                 : student.getId().toString().replace("-", "").substring(0, 6);
-        return "anamnese-" + normalized + "-" + shortId + ".pdf";
+        return prefix + "-" + normalized + "-" + shortId + "." + extension;
     }
 
     public byte[] generateAnamnesisPdf(Student student, StudentAnamnesis anamnesis) {

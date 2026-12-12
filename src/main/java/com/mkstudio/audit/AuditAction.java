@@ -3,6 +3,7 @@ package com.mkstudio.audit;
 public enum AuditAction {
     STUDENT_VIEWED,
     STUDENT_PDF_EXPORTED,
+    STUDENT_DATA_EXPORTED,
     STUDENT_UPDATED,
     ASSESSMENT_UPDATED,
     REASSESSMENT_CREATED,

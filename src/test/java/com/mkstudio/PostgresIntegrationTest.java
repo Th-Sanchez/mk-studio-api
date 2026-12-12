@@ -109,7 +109,7 @@ class PostgresIntegrationTest {
                 "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank",
                 String.class
         );
-        assertThat(versions).contains("1", "2", "3", "4");
+        assertThat(versions).contains("1", "2", "3", "4", "5");
 
         String token = loginAsAdmin("198.51.100.10");
         assertThat(token).isNotBlank();
@@ -425,6 +425,41 @@ class PostgresIntegrationTest {
         } finally {
             userRepository.deleteById(savedUser.getId());
         }
+    }
+
+    @Test
+    void lgpdDataExportReturnsAllAnamnesesAndRecordsAuditLog() throws Exception {
+        String token = loginAsAdmin("198.51.100.50");
+        PublicRegistrationResponse registered = studentService.register(
+                registrationRequest("Beatriz Lima", "(11) 93333-2222", medicalHistoryWithAlerts()),
+                "203.0.113.60",
+                "JUnit-Browser"
+        );
+        UUID studentId = registered.studentId();
+
+        mockMvc.perform(post("/api/admin/students/{id}/anamnesis", studentId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"weightKg\":63.2,\"professionalNotes\":\"Reavaliação LGPD\"}"))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(get("/api/admin/students/{id}/export", studentId)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.containsString("dados-titular-")))
+                .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.schemaVersion").value("1.0"))
+                .andExpect(jsonPath("$.student.fullName").value("Beatriz Lima"))
+                .andExpect(jsonPath("$.anamneses", hasSize(2)))
+                .andExpect(jsonPath("$.anamneses[0].physicalAssessment.weightKg").value(63.2))
+                .andExpect(jsonPath("$.anamneses[1].consent.signerIp").value("203.0.113.60"));
+
+        mockMvc.perform(get("/api/admin/audit-logs")
+                        .param("studentId", studentId.toString())
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[?(@.action == 'STUDENT_DATA_EXPORTED')].details")
+                        .value(org.hamcrest.Matchers.hasItem(org.hamcrest.Matchers.containsString("dados-titular-"))));
     }
 
     private String loginAsAdmin(String remoteAddr) throws Exception {

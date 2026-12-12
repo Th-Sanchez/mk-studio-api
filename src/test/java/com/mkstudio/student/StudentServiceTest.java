@@ -15,6 +15,7 @@ import com.mkstudio.student.dto.CreateReassessmentRequest;
 import com.mkstudio.student.dto.PagedResponse;
 import com.mkstudio.student.dto.PublicRegistrationRequest;
 import com.mkstudio.student.dto.PublicRegistrationResponse;
+import com.mkstudio.student.dto.StudentDataExportResult;
 import com.mkstudio.student.dto.StudentDetailResponse;
 import com.mkstudio.student.dto.StudentListItemResponse;
 import com.mkstudio.student.dto.StudentPdfResult;
@@ -540,6 +541,38 @@ class StudentServiceTest {
         UUID missingId = UUID.randomUUID();
         when(studentRepository.findById(missingId)).thenReturn(Optional.empty());
         assertThatThrownBy(() -> studentService.createReassessment(missingId, validMetrics))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void exportStudentDataReturnsFullStudentAndAllAnamnesesAndThrowsWhenMissing() {
+        UUID studentId = UUID.fromString("abcdef12-0000-0000-0000-000000000000");
+        Student student = buildStudentEntity(studentId, "Maria Silva", "11987654321");
+
+        StudentAnamnesis newer = buildAnamnesisEntity(UUID.randomUUID(), student, medicalHistoryWithAlerts());
+        newer.setSignerIp("203.0.113.10");
+        newer.setSignerUserAgent("Mozilla/5.0");
+
+        StudentAnamnesis older = buildAnamnesisEntity(UUID.randomUUID(), student, cleanMedicalHistory());
+        older.setSignerIp("203.0.113.9");
+
+        when(studentRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(anamnesisRepository.findAllByStudentIdOrderByCreatedAtDesc(studentId))
+                .thenReturn(List.of(newer, older));
+
+        StudentDataExportResult result = studentService.exportStudentData(studentId);
+        assertThat(result.filename()).isEqualTo("dados-titular-maria-silva-abcdef.json");
+        assertThat(result.payload().schemaVersion()).isEqualTo("1.0");
+        assertThat(result.payload().legalBasis()).contains("LGPD");
+        assertThat(result.payload().student().fullName()).isEqualTo("Maria Silva");
+        assertThat(result.payload().anamneses()).hasSize(2);
+        assertThat(result.payload().anamneses().get(0).consent().signerIp()).isEqualTo("203.0.113.10");
+        assertThat(result.payload().anamneses().get(0).consent().signerUserAgent()).isEqualTo("Mozilla/5.0");
+        assertThat(result.payload().anamneses().get(0).healthAlerts()).isNotEmpty();
+
+        UUID missingId = UUID.randomUUID();
+        when(studentRepository.findById(missingId)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> studentService.exportStudentData(missingId))
                 .isInstanceOf(ResourceNotFoundException.class);
     }
 

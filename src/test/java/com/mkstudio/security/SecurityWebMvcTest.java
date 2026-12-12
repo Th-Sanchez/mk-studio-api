@@ -34,6 +34,8 @@ import com.mkstudio.student.PublicRegistrationController;
 import com.mkstudio.student.StudentService;
 import com.mkstudio.student.StudentStatus;
 import com.mkstudio.student.dto.PagedResponse;
+import com.mkstudio.student.dto.StudentDataExportResponse;
+import com.mkstudio.student.dto.StudentDataExportResult;
 import com.mkstudio.student.dto.StudentDetailResponse;
 import com.mkstudio.student.dto.StudentPdfResult;
 import com.mkstudio.student.dto.StudentSummaryCountsResponse;
@@ -426,6 +428,52 @@ class SecurityWebMvcTest {
                         .content("{\"token\":\"tok-123\",\"newPassword\":\"NovaSenha123\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.message").value("Senha redefinida com sucesso."));
+    }
+
+    @Test
+    void adminDataExportEndpointRequiresAdminScopeAndRecordsAuditLog() throws Exception {
+        UUID studentId = UUID.randomUUID();
+
+        mockMvc.perform(get("/api/admin/students/{id}/export", studentId))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/admin/students/{id}/export", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_USER"))))
+                .andExpect(status().isForbidden());
+
+        StudentDataExportResponse payload = new StudentDataExportResponse(
+                "1.0",
+                "LGPD (Lei 13.709/2018)",
+                Instant.now(),
+                new StudentDataExportResponse.DataControllerInfo("MK Studio", "Piracaia - SP"),
+                new StudentDataExportResponse.StudentPersonalExport(
+                        studentId, "Maria Silva", LocalDate.of(1995, 5, 10), 31,
+                        Gender.FEMALE, "11987654321", "maria@exemplo.com",
+                        null, null, StudentStatus.ACTIVE, Instant.now(), Instant.now()
+                ),
+                List.of()
+        );
+        when(studentService.exportStudentData(studentId))
+                .thenReturn(new StudentDataExportResult(payload, "dados-titular-maria-silva.json"));
+
+        mockMvc.perform(get("/api/admin/students/{id}/export", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))
+                        .header("Origin", "http://localhost:5173"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", containsString("application/json")))
+                .andExpect(header().string("Content-Disposition", containsString("dados-titular-maria-silva.json")))
+                .andExpect(header().string("Cache-Control", containsString("no-store")))
+                .andExpect(header().string("Access-Control-Expose-Headers", containsString("Content-Disposition")))
+                .andExpect(jsonPath("$.schemaVersion").value("1.0"))
+                .andExpect(jsonPath("$.student.fullName").value("Maria Silva"));
+
+        verify(auditLogService).record(
+                eq(AuditAction.STUDENT_DATA_EXPORTED),
+                eq(studentId),
+                isNull(),
+                any(),
+                eq("filename=dados-titular-maria-silva.json")
+        );
     }
 
     private static LoginResponse stubLoginResponse() {
