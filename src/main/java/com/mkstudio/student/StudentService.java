@@ -407,7 +407,7 @@ public class StudentService {
         student.setEmergencyContactName(request.emergencyContact().fullName().trim());
         student.setEmergencyContactRelationship(request.emergencyContact().relationship().trim());
         student.setEmergencyContactPhone(normalizedEmergencyPhone);
-        student.setStatus(request.status());
+        applyStatus(student, request.status());
 
         studentRepository.save(student);
         return getDetail(studentId);
@@ -440,9 +440,20 @@ public class StudentService {
     @Transactional
     public StudentDetailResponse updateStatus(UUID studentId, StudentStatus status) {
         Student student = findStudentOrThrow(studentId);
-        student.setStatus(status);
+        applyStatus(student, status);
         studentRepository.save(student);
         return getDetail(studentId);
+    }
+
+    private static void applyStatus(Student student, StudentStatus nextStatus) {
+        if (nextStatus == StudentStatus.INACTIVE) {
+            if (student.getInactivatedAt() == null) {
+                student.setInactivatedAt(Instant.now());
+            }
+        } else {
+            student.setInactivatedAt(null);
+        }
+        student.setStatus(nextStatus);
     }
 
     @Transactional

@@ -56,6 +56,11 @@ app:
   mail:
     resend-api-key: ${APP_RESEND_API_KEY:}
     from: ${APP_MAIL_FROM:MK Studio <no-reply@mkstudio.local>}
+  retention:
+    inactive-days: ${APP_RETENTION_INACTIVE_DAYS:730}
+    auto-purge-enabled: ${APP_RETENTION_AUTO_PURGE_ENABLED:false}
+    cron: ${APP_RETENTION_CRON:0 0 3 * * *}
+    batch-size: ${APP_RETENTION_BATCH_SIZE:100}
   admin:
     name: ${APP_ADMIN_NAME:Personal MK Studio}
     email: ${APP_ADMIN_EMAIL:admin@mkstudio.local}

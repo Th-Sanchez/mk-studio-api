@@ -70,6 +70,9 @@ public class Student {
     @Column(nullable = false, length = 20)
     private StudentStatus status = StudentStatus.NEW;
 
+    @Column(name = "inactivated_at")
+    private Instant inactivatedAt;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -232,6 +235,14 @@ public class Student {
 
     public void setStatus(StudentStatus status) {
         this.status = status;
+    }
+
+    public Instant getInactivatedAt() {
+        return inactivatedAt;
+    }
+
+    public void setInactivatedAt(Instant inactivatedAt) {
+        this.inactivatedAt = inactivatedAt;
     }
 
     public Instant getCreatedAt() {

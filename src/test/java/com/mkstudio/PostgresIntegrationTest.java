@@ -109,7 +109,7 @@ class PostgresIntegrationTest {
                 "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank",
                 String.class
         );
-        assertThat(versions).contains("1", "2", "3", "4", "5", "6");
+        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7");
 
         String token = loginAsAdmin("198.51.100.10");
         assertThat(token).isNotBlank();
@@ -544,6 +544,84 @@ class PostgresIntegrationTest {
         } finally {
             userRepository.deleteById(savedUser.getId());
         }
+    }
+
+    @Test
+    void retentionEndpointsPreviewDryRunAndPurgeOnlyExpiredInactiveStudents() throws Exception {
+        mockMvc.perform(get("/api/admin/retention/preview"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/admin/retention/execute"))
+                .andExpect(status().isUnauthorized());
+
+        PublicRegistrationResponse activeStudent = studentService.register(
+                registrationRequest("Aluno Ativo", "11911110001", cleanMedicalHistory()),
+                "198.51.100.30",
+                "IntegrationTest"
+        );
+        PublicRegistrationResponse recentInactive = studentService.register(
+                registrationRequest("Inativo Recente", "11911110002", cleanMedicalHistory()),
+                "198.51.100.30",
+                "IntegrationTest"
+        );
+        PublicRegistrationResponse expiredInactive = studentService.register(
+                registrationRequest("Inativo Expirado", "11911110003", cleanMedicalHistory()),
+                "198.51.100.30",
+                "IntegrationTest"
+        );
+
+        studentService.updateStatus(activeStudent.studentId(), StudentStatus.ACTIVE);
+        studentService.updateStatus(recentInactive.studentId(), StudentStatus.INACTIVE);
+        studentService.updateStatus(expiredInactive.studentId(), StudentStatus.INACTIVE);
+
+        jdbcTemplate.update(
+                "UPDATE students SET inactivated_at = NOW() - INTERVAL '800 days' WHERE id = ?",
+                expiredInactive.studentId()
+        );
+
+        String token = loginAsAdmin("198.51.100.31");
+
+        mockMvc.perform(get("/api/admin/retention/preview")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.inactiveDays").value(730))
+                .andExpect(jsonPath("$.autoPurgeEnabled").value(false))
+                .andExpect(jsonPath("$.eligibleCount").value(1))
+                .andExpect(jsonPath("$.candidates", hasSize(1)))
+                .andExpect(jsonPath("$.candidates[0].studentId").value(expiredInactive.studentId().toString()))
+                .andExpect(jsonPath("$.candidates[0].fullName").value("Inativo Expirado"));
+
+        mockMvc.perform(post("/api/admin/retention/execute")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dryRun").value(true))
+                .andExpect(jsonPath("$.eligibleCount").value(1))
+                .andExpect(jsonPath("$.purgedCount").value(0))
+                .andExpect(jsonPath("$.purgedStudentIds", hasSize(0)));
+
+        assertThat(studentRepository.existsById(expiredInactive.studentId())).isTrue();
+
+        mockMvc.perform(post("/api/admin/retention/execute")
+                        .param("dryRun", "false")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dryRun").value(false))
+                .andExpect(jsonPath("$.eligibleCount").value(1))
+                .andExpect(jsonPath("$.purgedCount").value(1))
+                .andExpect(jsonPath("$.purgedStudentIds", hasSize(1)))
+                .andExpect(jsonPath("$.purgedStudentIds[0]").value(expiredInactive.studentId().toString()));
+
+        assertThat(studentRepository.existsById(expiredInactive.studentId())).isFalse();
+        assertThat(anamnesisRepository.findAllByStudentIdOrderByCreatedAtDesc(expiredInactive.studentId())).isEmpty();
+        assertThat(studentRepository.existsById(activeStudent.studentId())).isTrue();
+        assertThat(studentRepository.existsById(recentInactive.studentId())).isTrue();
+
+        mockMvc.perform(get("/api/admin/audit-logs")
+                        .param("studentId", expiredInactive.studentId().toString())
+                        .param("action", "STUDENT_RETENTION_PURGED")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].action").value("STUDENT_RETENTION_PURGED"));
     }
 
     private String loginAsAdmin(String remoteAddr) throws Exception {

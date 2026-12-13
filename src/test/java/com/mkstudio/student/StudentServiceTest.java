@@ -576,6 +576,40 @@ class StudentServiceTest {
                 .isInstanceOf(ResourceNotFoundException.class);
     }
 
+    @Test
+    void updateStatusAndUpdateStudentTrackInactivatedAtTimestamp() {
+        UUID studentId = UUID.randomUUID();
+        Student student = buildStudentEntity(studentId, "Maria Silva", "11987654321");
+        student.setStatus(StudentStatus.ACTIVE);
+        when(studentRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(anamnesisRepository.findFirstByStudentIdOrderByCreatedAtDesc(studentId)).thenReturn(Optional.empty());
+        when(studentRepository.existsByPhoneAndIdNot("11987654321", studentId)).thenReturn(false);
+
+        studentService.updateStatus(studentId, StudentStatus.INACTIVE);
+        Instant firstInactivatedAt = student.getInactivatedAt();
+        assertThat(student.getStatus()).isEqualTo(StudentStatus.INACTIVE);
+        assertThat(firstInactivatedAt).isNotNull();
+
+        UpdateStudentRequest keepInactiveReq = new UpdateStudentRequest(
+                "Maria Silva",
+                LocalDate.of(1995, 5, 10),
+                Gender.FEMALE,
+                "(11) 98765-4321",
+                "maria@exemplo.com",
+                new PublicRegistrationRequest.AddressData(
+                        "12970-000", "Rua A", "10", null, "Centro", "Piracaia", "SP"
+                ),
+                new PublicRegistrationRequest.EmergencyContact("João", "Irmão", "(11) 3333-4444"),
+                StudentStatus.INACTIVE
+        );
+        studentService.updateStudent(studentId, keepInactiveReq);
+        assertThat(student.getInactivatedAt()).isEqualTo(firstInactivatedAt);
+
+        studentService.updateStatus(studentId, StudentStatus.ACTIVE);
+        assertThat(student.getStatus()).isEqualTo(StudentStatus.ACTIVE);
+        assertThat(student.getInactivatedAt()).isNull();
+    }
+
     private void stubSaveGeneratingIds() {
         when(studentRepository.save(any(Student.class))).thenAnswer(inv -> {
             Student s = inv.getArgument(0);

@@ -1,5 +1,7 @@
 package com.mkstudio.student;
 
+import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -14,6 +16,14 @@ public interface StudentRepository extends JpaRepository<Student, UUID> {
     boolean existsByPhoneAndIdNot(String phone, UUID id);
 
     long countByStatus(StudentStatus status);
+
+    long countByStatusAndInactivatedAtLessThanEqual(StudentStatus status, Instant cutoff);
+
+    List<Student> findByStatusAndInactivatedAtLessThanEqualOrderByInactivatedAtAsc(
+            StudentStatus status,
+            Instant cutoff,
+            Pageable pageable
+    );
 
     @Query("""
             SELECT COUNT(DISTINCT s.id)

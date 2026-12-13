@@ -28,6 +28,10 @@ public record AuditActor(
         return new AuditActor(null, fallbackEmail, null, ip, userAgent);
     }
 
+    public static AuditActor system(String name) {
+        return new AuditActor(null, "system@mkstudio.local", name, null, null);
+    }
+
     private static UUID parseUuidOrNull(String value) {
         if (value == null || value.isBlank()) {
             return null;
