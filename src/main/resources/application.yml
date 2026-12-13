@@ -61,6 +61,11 @@ app:
     auto-purge-enabled: ${APP_RETENTION_AUTO_PURGE_ENABLED:false}
     cron: ${APP_RETENTION_CRON:0 0 3 * * *}
     batch-size: ${APP_RETENTION_BATCH_SIZE:100}
+  sentry:
+    dsn: ${SENTRY_DSN:}
+    environment: ${SENTRY_ENVIRONMENT:dev}
+    release: ${SENTRY_RELEASE:}
+    traces-sample-rate: ${SENTRY_TRACES_SAMPLE_RATE:0.0}
   admin:
     name: ${APP_ADMIN_NAME:Personal MK Studio}
     email: ${APP_ADMIN_EMAIL:admin@mkstudio.local}

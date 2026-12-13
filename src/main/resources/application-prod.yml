@@ -30,6 +30,8 @@ app:
     trust-forwarded-for: ${APP_TRUST_FORWARDED_FOR:true}
     # Render termina TLS na borda e encaminha HTTP internamente; garante header HSTS nas respostas.
     hsts-always: ${APP_HSTS_ALWAYS:true}
+  sentry:
+    environment: ${SENTRY_ENVIRONMENT:prod}
   admin:
     email: ${APP_ADMIN_EMAIL}
     password: ${APP_ADMIN_PASSWORD}

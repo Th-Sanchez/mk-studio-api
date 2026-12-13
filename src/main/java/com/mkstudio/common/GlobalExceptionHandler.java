@@ -1,10 +1,13 @@
 package com.mkstudio.common;
 
 import com.mkstudio.auth.AccountLockedException;
+import com.mkstudio.observability.ErrorReporter;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -19,6 +22,21 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    private final ErrorReporter errorReporter;
+
+    public GlobalExceptionHandler() {
+        this(ErrorReporter.NOOP);
+    }
+
+    @Autowired
+    public GlobalExceptionHandler(ObjectProvider<ErrorReporter> errorReporterProvider) {
+        this(errorReporterProvider != null ? errorReporterProvider.getIfAvailable(() -> ErrorReporter.NOOP) : ErrorReporter.NOOP);
+    }
+
+    public GlobalExceptionHandler(ErrorReporter errorReporter) {
+        this.errorReporter = errorReporter != null ? errorReporter : ErrorReporter.NOOP;
+    }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiError> handleValidation(MethodArgumentNotValidException ex) {
@@ -93,6 +111,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiError> handleGeneric(Exception ex) {
         log.error("Erro inesperado ao processar a requisição", ex);
+        errorReporter.captureException(ex, Map.of("http_status", "500"));
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(ApiError.of(
                 HttpStatus.INTERNAL_SERVER_ERROR.value(),
                 HttpStatus.INTERNAL_SERVER_ERROR.getReasonPhrase(),
