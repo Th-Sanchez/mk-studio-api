@@ -11,7 +11,9 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -41,6 +43,10 @@ import com.mkstudio.student.dto.StudentDetailResponse;
 import com.mkstudio.student.dto.StudentPdfResult;
 import com.mkstudio.student.dto.StudentSummaryCountsResponse;
 import com.mkstudio.terms.TermsController;
+import com.mkstudio.user.AdminUserController;
+import com.mkstudio.user.AdminUserService;
+import com.mkstudio.user.UserRole;
+import com.mkstudio.user.dto.UserSummaryResponse;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -62,7 +68,8 @@ import org.springframework.test.web.servlet.MockMvc;
         AuthController.class,
         PublicRegistrationController.class,
         AdminStudentController.class,
-        AdminAuditLogController.class
+        AdminAuditLogController.class,
+        AdminUserController.class
 })
 @Import({SecurityConfig.class, ClientIpResolver.class, GlobalExceptionHandler.class, RequestIdFilter.class})
 @TestPropertySource(properties = {
@@ -82,6 +89,9 @@ class SecurityWebMvcTest {
 
     @MockitoBean
     private AuditLogService auditLogService;
+
+    @MockitoBean
+    private AdminUserService adminUserService;
 
     @Test
     void publicHealthEndpointIsAccessibleWithoutAuth() throws Exception {
@@ -524,6 +534,97 @@ class SecurityWebMvcTest {
                 .andExpect(header().string("Access-Control-Expose-Headers", containsString("Retry-After")))
                 .andExpect(jsonPath("$.status").value(423))
                 .andExpect(jsonPath("$.message").value("Conta temporariamente bloqueada."));
+    }
+
+    @Test
+    void instructorScopeAllowsReadOnlyStudentEndpointsAndBlocksAdminOnlyRoutes() throws Exception {
+        UUID studentId = UUID.randomUUID();
+        UUID noteId = UUID.randomUUID();
+        when(studentService.getSummary()).thenReturn(new StudentSummaryCountsResponse(1, 0, 1, 0, 0));
+        when(studentService.list(any(), any(), eq(false), eq(0), eq(20)))
+                .thenReturn(new PagedResponse<>(List.of(), 0, 20, 0L, 0));
+
+        mockMvc.perform(get("/api/admin/students/summary")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/admin/students")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/admin/students/{id}/pdf", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/admin/students/{id}/export", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(put("/api/admin/students/{id}", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(delete("/api/admin/students/{id}", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(delete("/api/admin/students/{id}/training-notes/{noteId}", studentId, noteId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/admin/audit-logs")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/admin/users")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void adminUsersEndpointsRequireAuthenticationAndAdminScope() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UserSummaryResponse summary = new UserSummaryResponse(
+                userId,
+                "Camila Instrutora",
+                "camila@mkstudio.local",
+                UserRole.INSTRUCTOR,
+                true,
+                Instant.now()
+        );
+        when(adminUserService.listUsers()).thenReturn(List.of(summary));
+        when(adminUserService.createUser(any())).thenReturn(summary);
+        when(adminUserService.updateUser(eq(userId), any(), any())).thenReturn(summary);
+
+        mockMvc.perform(get("/api/admin/users"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/admin/users")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].role").value("INSTRUCTOR"));
+
+        mockMvc.perform(post("/api/admin/users")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Camila Instrutora",
+                                  "email": "camila@mkstudio.local",
+                                  "password": "Password123",
+                                  "role": "INSTRUCTOR"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.email").value("camila@mkstudio.local"));
+
+        mockMvc.perform(patch("/api/admin/users/{id}", userId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"active\":false}"))
+                .andExpect(status().isOk());
     }
 
     private static LoginResponse stubLoginResponse() {

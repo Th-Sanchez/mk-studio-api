@@ -1,5 +1,6 @@
 package com.mkstudio.user;
 
 public enum UserRole {
-    ADMIN
+    ADMIN,
+    INSTRUCTOR
 }

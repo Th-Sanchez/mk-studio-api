@@ -111,6 +111,17 @@ public class SecurityConfig {
                                 "/api/auth/forgot-password",
                                 "/api/auth/reset-password"
                         ).permitAll()
+                        .requestMatchers(HttpMethod.GET,
+                                "/api/admin/students",
+                                "/api/admin/students/summary",
+                                "/api/admin/students/*",
+                                "/api/admin/students/*/anamnesis",
+                                "/api/admin/students/*/training-notes"
+                        ).hasAnyAuthority("SCOPE_ADMIN", "SCOPE_INSTRUCTOR")
+                        .requestMatchers(HttpMethod.POST, "/api/admin/students/*/training-notes")
+                        .hasAnyAuthority("SCOPE_ADMIN", "SCOPE_INSTRUCTOR")
+                        .requestMatchers(HttpMethod.PUT, "/api/admin/students/*/training-notes/*")
+                        .hasAnyAuthority("SCOPE_ADMIN", "SCOPE_INSTRUCTOR")
                         .requestMatchers("/api/admin/**").hasAuthority("SCOPE_ADMIN")
                         .anyRequest().authenticated()
                 )

@@ -229,6 +229,24 @@ class AuthServiceTest {
         verify(userRepository).save(user);
     }
 
+    @Test
+    void loginAndPasswordResetRejectInactiveUser() {
+        User inactiveUser = buildUser(UUID.randomUUID(), "inativo@mkstudio.local", "SenhaCerta123");
+        inactiveUser.setRole(UserRole.INSTRUCTOR);
+        inactiveUser.setActive(false);
+
+        when(userRepository.findByEmailIgnoreCase("inativo@mkstudio.local")).thenReturn(Optional.of(inactiveUser));
+
+        assertThatThrownBy(() -> authService.login(new LoginRequest("inativo@mkstudio.local", "SenhaCerta123")))
+                .isInstanceOf(BadCredentialsException.class)
+                .hasMessageContaining("desativada");
+        verify(jwtEncoder, never()).encode(any());
+
+        authService.requestPasswordReset(new ForgotPasswordRequest("inativo@mkstudio.local"));
+        verify(tokenRepository, never()).save(any());
+        verify(notifier, never()).sendResetLink(any(), any(), any(), anyLong());
+    }
+
     private User buildUser(UUID id, String email, String rawPassword) {
         User user = new User();
         user.setId(id);

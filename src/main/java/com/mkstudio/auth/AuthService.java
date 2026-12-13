@@ -79,6 +79,11 @@ public class AuthService {
                 .orElseThrow(() -> new BadCredentialsException("E-mail ou senha inválidos."));
 
         Instant now = Instant.now();
+        if (!user.isActive()) {
+            log.warn("Tentativa de login em conta desativada: email={}", user.getEmail());
+            throw new BadCredentialsException("Conta desativada. Entre em contato com o administrador.");
+        }
+
         if (user.isLockedAt(now)) {
             long retryAfterSeconds = Math.max(1L, (Duration.between(now, user.getLockedUntil()).toMillis() + 999L) / 1000L);
             log.warn(
@@ -152,6 +157,9 @@ public class AuthService {
     @Transactional
     public AuthMessageResponse changePassword(Authentication authentication, ChangePasswordRequest request) {
         User user = resolveAuthenticatedUser(authentication);
+        if (!user.isActive()) {
+            throw new BadCredentialsException("Conta desativada. Entre em contato com o administrador.");
+        }
 
         if (!passwordEncoder.matches(request.currentPassword(), user.getPasswordHash())) {
             throw new IllegalArgumentException("Senha atual incorreta.");
@@ -174,7 +182,9 @@ public class AuthService {
     @Transactional
     public AuthMessageResponse requestPasswordReset(ForgotPasswordRequest request) {
         String email = NormalizationUtils.normalizeEmail(request.email());
-        userRepository.findByEmailIgnoreCase(email).ifPresent(user -> {
+        userRepository.findByEmailIgnoreCase(email)
+                .filter(User::isActive)
+                .ifPresent(user -> {
             Instant now = Instant.now();
             tokenRepository.markAllUnusedAsUsedByUserId(user.getId(), now);
 
@@ -221,6 +231,9 @@ public class AuthService {
         }
 
         User user = resetToken.getUser();
+        if (!user.isActive()) {
+            throw new IllegalArgumentException("Conta desativada. Entre em contato com o administrador.");
+        }
         user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
         user.resetLoginLockout();
         userRepository.save(user);
@@ -275,7 +288,7 @@ public class AuthService {
         throw new ResourceNotFoundException("Usuário não encontrado.");
     }
 
-    private void validatePasswordStrength(String password) {
+    public static void validatePasswordStrength(String password) {
         if (password == null
                 || password.length() < 8
                 || password.length() > 128

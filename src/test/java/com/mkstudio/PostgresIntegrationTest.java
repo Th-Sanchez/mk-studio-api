@@ -114,7 +114,7 @@ class PostgresIntegrationTest {
                 "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank",
                 String.class
         );
-        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7", "8");
+        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7", "8", "9");
 
         String token = loginAsAdmin("198.51.100.10");
         assertThat(token).isNotBlank();
@@ -726,6 +726,154 @@ class PostgresIntegrationTest {
 
         assertThat(trainingNoteRepository.findAllByStudentIdOrderBySessionDateDescCreatedAtDesc(studentId))
                 .isEmpty();
+    }
+
+    @Test
+    void adminManagesInstructorUsersAndRbacEnforcesPermissions() throws Exception {
+        PublicRegistrationResponse registered = studentService.register(
+                registrationRequest("Renata Alves", "11944445555", cleanMedicalHistory()),
+                "198.51.100.50",
+                "IntegrationTest"
+        );
+        UUID studentId = registered.studentId();
+        String adminToken = loginAsAdmin("198.51.100.51");
+
+        MvcResult createdUserResult = mockMvc.perform(post("/api/admin/users")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Camila Instrutora",
+                                  "email": "camila.instrutora@mkstudio.local",
+                                  "password": "Instrutor123",
+                                  "role": "INSTRUCTOR"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.role").value("INSTRUCTOR"))
+                .andExpect(jsonPath("$.active").value(true))
+                .andReturn();
+
+        UUID instructorId = UUID.fromString(JsonPath.read(createdUserResult.getResponse().getContentAsString(), "$.id"));
+
+        try {
+            mockMvc.perform(get("/api/admin/users")
+                            .header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$[*].email", org.hamcrest.Matchers.hasItems(
+                            "admin@mkstudio.local",
+                            "camila.instrutora@mkstudio.local"
+                    )));
+
+            MvcResult instructorLogin = mockMvc.perform(post("/api/auth/login")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.52");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "email": "camila.instrutora@mkstudio.local",
+                                      "password": "Instrutor123"
+                                    }
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.user.role").value("INSTRUCTOR"))
+                    .andReturn();
+            String instructorToken = JsonPath.read(instructorLogin.getResponse().getContentAsString(), "$.accessToken");
+
+            mockMvc.perform(get("/api/admin/students/summary")
+                            .header("Authorization", "Bearer " + instructorToken))
+                    .andExpect(status().isOk());
+
+            mockMvc.perform(get("/api/admin/students/{id}", studentId)
+                            .header("Authorization", "Bearer " + instructorToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.fullName").value("Renata Alves"));
+
+            MvcResult noteCreateResult = mockMvc.perform(post("/api/admin/students/{id}/training-notes", studentId)
+                            .header("Authorization", "Bearer " + instructorToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "sessionDate": "2026-12-13",
+                                      "category": "WORKOUT",
+                                      "title": "Treino B - Instrutora",
+                                      "notes": "Execução controlada"
+                                    }
+                                    """))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.createdByName").value("Camila Instrutora"))
+                    .andReturn();
+            String noteId = JsonPath.read(noteCreateResult.getResponse().getContentAsString(), "$.id");
+
+            mockMvc.perform(put("/api/admin/students/{id}/training-notes/{noteId}", studentId, noteId)
+                            .header("Authorization", "Bearer " + instructorToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "sessionDate": "2026-12-13",
+                                      "category": "PROGRESSION",
+                                      "title": "Treino B - Evolução",
+                                      "notes": "Carga aumentada para 20kg"
+                                    }
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.category").value("PROGRESSION"));
+
+            mockMvc.perform(get("/api/admin/students/{id}/pdf", studentId)
+                            .header("Authorization", "Bearer " + instructorToken))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(get("/api/admin/students/{id}/export", studentId)
+                            .header("Authorization", "Bearer " + instructorToken))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(patch("/api/admin/students/{id}/status", studentId)
+                            .header("Authorization", "Bearer " + instructorToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"status\":\"ACTIVE\"}"))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(delete("/api/admin/students/{id}/training-notes/{noteId}", studentId, noteId)
+                            .header("Authorization", "Bearer " + instructorToken))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(delete("/api/admin/students/{id}", studentId)
+                            .header("Authorization", "Bearer " + instructorToken))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(get("/api/admin/audit-logs")
+                            .header("Authorization", "Bearer " + instructorToken))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(get("/api/admin/users")
+                            .header("Authorization", "Bearer " + instructorToken))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(patch("/api/admin/users/{id}", instructorId)
+                            .header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"active\":false}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.active").value(false));
+
+            mockMvc.perform(post("/api/auth/login")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.53");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "email": "camila.instrutora@mkstudio.local",
+                                      "password": "Instrutor123"
+                                    }
+                                    """))
+                    .andExpect(status().isUnauthorized());
+        } finally {
+            userRepository.deleteById(instructorId);
+        }
     }
 
     private String loginAsAdmin(String remoteAddr) throws Exception {

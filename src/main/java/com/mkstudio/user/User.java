@@ -31,6 +31,9 @@ public class User {
     @Column(nullable = false, length = 30)
     private UserRole role = UserRole.ADMIN;
 
+    @Column(nullable = false)
+    private boolean active = true;
+
     @Column(name = "failed_login_attempts", nullable = false)
     private short failedLoginAttempts = 0;
 
@@ -96,6 +99,14 @@ public class User {
 
     public void setRole(UserRole role) {
         this.role = role;
+    }
+
+    public boolean isActive() {
+        return active;
+    }
+
+    public void setActive(boolean active) {
+        this.active = active;
     }
 
     public short getFailedLoginAttempts() {
