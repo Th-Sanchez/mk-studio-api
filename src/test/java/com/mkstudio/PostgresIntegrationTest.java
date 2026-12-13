@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -26,6 +27,7 @@ import com.mkstudio.student.StudentAnamnesisRepository;
 import com.mkstudio.student.StudentRepository;
 import com.mkstudio.student.StudentService;
 import com.mkstudio.student.StudentStatus;
+import com.mkstudio.student.StudentTrainingNoteRepository;
 import com.mkstudio.student.dto.PagedResponse;
 import com.mkstudio.student.dto.PublicRegistrationRequest;
 import com.mkstudio.student.dto.PublicRegistrationResponse;
@@ -83,6 +85,9 @@ class PostgresIntegrationTest {
     private StudentAnamnesisRepository anamnesisRepository;
 
     @Autowired
+    private StudentTrainingNoteRepository trainingNoteRepository;
+
+    @Autowired
     private AuditLogRepository auditLogRepository;
 
     @Autowired
@@ -109,7 +114,7 @@ class PostgresIntegrationTest {
                 "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank",
                 String.class
         );
-        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7");
+        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7", "8");
 
         String token = loginAsAdmin("198.51.100.10");
         assertThat(token).isNotBlank();
@@ -622,6 +627,105 @@ class PostgresIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(1))
                 .andExpect(jsonPath("$.content[0].action").value("STUDENT_RETENTION_PURGED"));
+    }
+
+    @Test
+    void trainingNotesCrudAuditExportAndCascadeDeleteFlow() throws Exception {
+        PublicRegistrationResponse registered = studentService.register(
+                registrationRequest("Lucas Pereira", "11955551234", cleanMedicalHistory()),
+                "198.51.100.40",
+                "IntegrationTest"
+        );
+        UUID studentId = registered.studentId();
+
+        mockMvc.perform(get("/api/admin/students/{id}/training-notes", studentId))
+                .andExpect(status().isUnauthorized());
+
+        String token = loginAsAdmin("198.51.100.41");
+
+        MvcResult firstCreate = mockMvc.perform(post("/api/admin/students/{id}/training-notes", studentId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "sessionDate": "2026-12-05",
+                                  "category": "WORKOUT",
+                                  "title": "Treino A - Adaptação",
+                                  "notes": "Agachamento 3x12 e remada baixa 3x12"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.title").value("Treino A - Adaptação"))
+                .andExpect(jsonPath("$.createdByName").value("Personal MK Studio"))
+                .andReturn();
+        String firstNoteId = JsonPath.read(firstCreate.getResponse().getContentAsString(), "$.id");
+
+        MvcResult secondCreate = mockMvc.perform(post("/api/admin/students/{id}/training-notes", studentId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "sessionDate": "2026-12-12",
+                                  "category": "PROGRESSION",
+                                  "title": "Evolução de carga",
+                                  "notes": "Passou para 30kg no supino"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String secondNoteId = JsonPath.read(secondCreate.getResponse().getContentAsString(), "$.id");
+
+        mockMvc.perform(get("/api/admin/students/{id}/training-notes", studentId)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(2)))
+                .andExpect(jsonPath("$[0].id").value(secondNoteId))
+                .andExpect(jsonPath("$[1].id").value(firstNoteId));
+
+        mockMvc.perform(put("/api/admin/students/{id}/training-notes/{noteId}", studentId, firstNoteId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "sessionDate": "2026-12-06",
+                                  "category": "PAIN_RESTRICTION",
+                                  "title": "Ajuste de amplitude no joelho",
+                                  "notes": "Evitar flexão acima de 90 graus"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.category").value("PAIN_RESTRICTION"))
+                .andExpect(jsonPath("$.title").value("Ajuste de amplitude no joelho"));
+
+        mockMvc.perform(get("/api/admin/students/{id}/export", studentId)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.trainingNotes", hasSize(2)))
+                .andExpect(jsonPath("$.trainingNotes[0].title").value("Evolução de carga"));
+
+        mockMvc.perform(delete("/api/admin/students/{id}/training-notes/{noteId}", studentId, secondNoteId)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isNoContent());
+
+        assertThat(trainingNoteRepository.findAllByStudentIdOrderBySessionDateDescCreatedAtDesc(studentId))
+                .hasSize(1);
+
+        mockMvc.perform(get("/api/admin/audit-logs")
+                        .param("studentId", studentId.toString())
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[*].action", org.hamcrest.Matchers.hasItems(
+                        "TRAINING_NOTE_CREATED",
+                        "TRAINING_NOTE_UPDATED",
+                        "TRAINING_NOTE_DELETED"
+                )));
+
+        mockMvc.perform(delete("/api/admin/students/{id}", studentId)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isNoContent());
+
+        assertThat(trainingNoteRepository.findAllByStudentIdOrderBySessionDateDescCreatedAtDesc(studentId))
+                .isEmpty();
     }
 
     private String loginAsAdmin(String remoteAddr) throws Exception {

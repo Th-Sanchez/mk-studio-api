@@ -14,6 +14,7 @@ import com.mkstudio.student.dto.StudentDetailResponse;
 import com.mkstudio.student.dto.StudentListItemResponse;
 import com.mkstudio.student.dto.StudentPdfResult;
 import com.mkstudio.student.dto.StudentSummaryCountsResponse;
+import com.mkstudio.student.dto.TrainingNoteResponse;
 import com.mkstudio.student.dto.UpdateAssessmentRequest;
 import com.mkstudio.student.dto.UpdateStudentRequest;
 import java.time.Instant;
@@ -23,6 +24,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -37,15 +40,41 @@ public class StudentService {
     private final StudentRepository studentRepository;
     private final StudentAnamnesisRepository anamnesisRepository;
     private final StudentPdfService studentPdfService;
+    private final StudentTrainingNoteRepository trainingNoteRepository;
 
     public StudentService(
             StudentRepository studentRepository,
             StudentAnamnesisRepository anamnesisRepository,
             StudentPdfService studentPdfService
     ) {
+        this(studentRepository, anamnesisRepository, studentPdfService, (StudentTrainingNoteRepository) null);
+    }
+
+    @Autowired
+    public StudentService(
+            StudentRepository studentRepository,
+            StudentAnamnesisRepository anamnesisRepository,
+            StudentPdfService studentPdfService,
+            ObjectProvider<StudentTrainingNoteRepository> trainingNoteRepositoryProvider
+    ) {
+        this(
+                studentRepository,
+                anamnesisRepository,
+                studentPdfService,
+                trainingNoteRepositoryProvider != null ? trainingNoteRepositoryProvider.getIfAvailable() : null
+        );
+    }
+
+    private StudentService(
+            StudentRepository studentRepository,
+            StudentAnamnesisRepository anamnesisRepository,
+            StudentPdfService studentPdfService,
+            StudentTrainingNoteRepository trainingNoteRepository
+    ) {
         this.studentRepository = studentRepository;
         this.anamnesisRepository = anamnesisRepository;
         this.studentPdfService = studentPdfService;
+        this.trainingNoteRepository = trainingNoteRepository;
     }
 
     @Transactional
@@ -347,6 +376,12 @@ public class StudentService {
         List<StudentDataExportResponse.AnamnesisExport> exportedAnamneses = anamneses.stream()
                 .map(this::toAnamnesisExport)
                 .toList();
+        List<TrainingNoteResponse> exportedTrainingNotes = trainingNoteRepository == null
+                ? List.of()
+                : trainingNoteRepository.findAllByStudentIdOrderBySessionDateDescCreatedAtDesc(studentId)
+                        .stream()
+                        .map(TrainingNoteResponse::from)
+                        .toList();
 
         StudentDataExportResponse payload = new StudentDataExportResponse(
                 "1.0",
@@ -367,7 +402,8 @@ public class StudentService {
                         student.getCreatedAt(),
                         student.getUpdatedAt()
                 ),
-                exportedAnamneses
+                exportedAnamneses,
+                exportedTrainingNotes
         );
 
         return new StudentDataExportResult(

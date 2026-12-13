@@ -452,6 +452,7 @@ class SecurityWebMvcTest {
                         Gender.FEMALE, "11987654321", "maria@exemplo.com",
                         null, null, StudentStatus.ACTIVE, Instant.now(), Instant.now()
                 ),
+                List.of(),
                 List.of()
         );
         when(studentService.exportStudentData(studentId))

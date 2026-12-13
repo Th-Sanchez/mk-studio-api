@@ -16,7 +16,8 @@ public record StudentDataExportResponse(
         Instant exportedAt,
         DataControllerInfo controller,
         StudentPersonalExport student,
-        List<AnamnesisExport> anamneses
+        List<AnamnesisExport> anamneses,
+        List<TrainingNoteResponse> trainingNotes
 ) {
     public record DataControllerInfo(
             String name,
