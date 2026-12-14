@@ -31,6 +31,11 @@ import com.mkstudio.common.GlobalExceptionHandler;
 import com.mkstudio.config.SecurityConfig;
 import com.mkstudio.health.HealthController;
 import com.mkstudio.observability.RequestIdFilter;
+import com.mkstudio.schedule.AdminTrainingSessionController;
+import com.mkstudio.schedule.TrainingSessionService;
+import com.mkstudio.schedule.TrainingSessionStatus;
+import com.mkstudio.schedule.dto.StudentAttendanceSummaryResponse;
+import com.mkstudio.schedule.dto.TrainingSessionResponse;
 import com.mkstudio.student.AdminStudentController;
 import com.mkstudio.student.Gender;
 import com.mkstudio.student.PrimaryGoal;
@@ -70,7 +75,8 @@ import org.springframework.test.web.servlet.MockMvc;
         PublicRegistrationController.class,
         AdminStudentController.class,
         AdminAuditLogController.class,
-        AdminUserController.class
+        AdminUserController.class,
+        AdminTrainingSessionController.class
 })
 @Import({SecurityConfig.class, ClientIpResolver.class, GlobalExceptionHandler.class, RequestIdFilter.class})
 @TestPropertySource(properties = {
@@ -93,6 +99,9 @@ class SecurityWebMvcTest {
 
     @MockitoBean
     private AdminUserService adminUserService;
+
+    @MockitoBean
+    private TrainingSessionService trainingSessionService;
 
     @Test
     void publicHealthEndpointIsAccessibleWithoutAuth() throws Exception {
@@ -629,6 +638,87 @@ class SecurityWebMvcTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"active\":false}"))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void sessionsEndpointsEnforceRbacBetweenAdminAndInstructor() throws Exception {
+        UUID studentId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
+        TrainingSessionResponse sample = new TrainingSessionResponse(
+                sessionId,
+                studentId,
+                "Maria Silva",
+                "11987654321",
+                UUID.randomUUID(),
+                "Camila",
+                LocalDate.of(2026, 12, 15),
+                java.time.LocalTime.of(9, 0),
+                java.time.LocalTime.of(10, 0),
+                TrainingSessionStatus.COMPLETED,
+                null,
+                Instant.now(),
+                "Personal MK",
+                Instant.now(),
+                Instant.now()
+        );
+        when(trainingSessionService.listRange(any(), any(), any(), any())).thenReturn(List.of(sample));
+        when(trainingSessionService.getStudentAttendance(studentId))
+                .thenReturn(new StudentAttendanceSummaryResponse(0, 1, 0, 0, 100.0, List.of(sample)));
+        when(trainingSessionService.updateAttendance(eq(sessionId), any())).thenReturn(sample);
+        when(trainingSessionService.create(any(), any())).thenReturn(sample);
+        when(trainingSessionService.delete(sessionId)).thenReturn(studentId);
+
+        mockMvc.perform(get("/api/admin/sessions"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/admin/sessions")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].studentFullName").value("Maria Silva"));
+
+        mockMvc.perform(get("/api/admin/sessions/students/{studentId}", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.attendanceRatePercent").value(100.0));
+
+        mockMvc.perform(patch("/api/admin/sessions/{sessionId}/attendance", sessionId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"COMPLETED\"}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/admin/sessions")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(put("/api/admin/sessions/{sessionId}", sessionId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(delete("/api/admin/sessions/{sessionId}", sessionId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/admin/sessions")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "studentId": "%s",
+                                  "sessionDate": "2026-12-15",
+                                  "startTime": "09:00",
+                                  "endTime": "10:00"
+                                }
+                                """.formatted(studentId)))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(delete("/api/admin/sessions/{sessionId}", sessionId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isNoContent());
     }
 
     private static LoginResponse stubLoginResponse() {

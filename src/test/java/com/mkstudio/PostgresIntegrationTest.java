@@ -114,7 +114,7 @@ class PostgresIntegrationTest {
                 "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank",
                 String.class
         );
-        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7", "8", "9");
+        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7", "8", "9", "10");
 
         String token = loginAsAdmin("198.51.100.10");
         assertThat(token).isNotBlank();
@@ -871,6 +871,143 @@ class PostgresIntegrationTest {
                                     }
                                     """))
                     .andExpect(status().isUnauthorized());
+        } finally {
+            userRepository.deleteById(instructorId);
+        }
+    }
+
+    @Test
+    void trainingSessionsScheduleAttendanceRbacAndCascadeDeleteFlow() throws Exception {
+        PublicRegistrationResponse registered = studentService.register(
+                registrationRequest("Bruno Oliveira", "11922223333", cleanMedicalHistory()),
+                "198.51.100.60",
+                "IntegrationTest"
+        );
+        UUID studentId = registered.studentId();
+        String adminToken = loginAsAdmin("198.51.100.61");
+
+        MvcResult instructorCreated = mockMvc.perform(post("/api/admin/users")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Instrutor Agenda",
+                                  "email": "agenda.inst@mkstudio.local",
+                                  "password": "Instrutor123",
+                                  "role": "INSTRUCTOR"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn();
+        UUID instructorId = UUID.fromString(JsonPath.read(instructorCreated.getResponse().getContentAsString(), "$.id"));
+
+        try {
+            MvcResult sessionCreated = mockMvc.perform(post("/api/admin/sessions")
+                            .header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "studentId": "%s",
+                                      "instructorId": "%s",
+                                      "sessionDate": "2026-12-16",
+                                      "startTime": "08:00",
+                                      "endTime": "09:00",
+                                      "notes": "Treino matinal"
+                                    }
+                                    """.formatted(studentId, instructorId)))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.status").value("SCHEDULED"))
+                    .andExpect(jsonPath("$.instructorName").value("Instrutor Agenda"))
+                    .andReturn();
+            String sessionId = JsonPath.read(sessionCreated.getResponse().getContentAsString(), "$.id");
+
+            // Sobreposição de horário para o mesmo aluno retorna 409
+            mockMvc.perform(post("/api/admin/sessions")
+                            .header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "studentId": "%s",
+                                      "sessionDate": "2026-12-16",
+                                      "startTime": "08:30",
+                                      "endTime": "09:30"
+                                    }
+                                    """.formatted(studentId)))
+                    .andExpect(status().isConflict());
+
+            MvcResult instructorLogin = mockMvc.perform(post("/api/auth/login")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.62");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "email": "agenda.inst@mkstudio.local",
+                                      "password": "Instrutor123"
+                                    }
+                                    """))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String instructorToken = JsonPath.read(instructorLogin.getResponse().getContentAsString(), "$.accessToken");
+
+            // Instrutor lê agenda e marca presença (check-in), mas não pode agendar ou excluir sessão
+            mockMvc.perform(get("/api/admin/sessions")
+                            .param("from", "2026-12-14")
+                            .param("to", "2026-12-20")
+                            .header("Authorization", "Bearer " + instructorToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(1)))
+                    .andExpect(jsonPath("$[0].id").value(sessionId));
+
+            mockMvc.perform(patch("/api/admin/sessions/{sessionId}/attendance", sessionId)
+                            .header("Authorization", "Bearer " + instructorToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "status": "COMPLETED",
+                                      "notes": "Presença confirmada"
+                                    }
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("COMPLETED"))
+                    .andExpect(jsonPath("$.checkedInAt").isNotEmpty());
+
+            mockMvc.perform(get("/api/admin/sessions/students/{studentId}", studentId)
+                            .header("Authorization", "Bearer " + instructorToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.completedCount").value(1))
+                    .andExpect(jsonPath("$.attendanceRatePercent").value(100.0));
+
+            mockMvc.perform(post("/api/admin/sessions")
+                            .header("Authorization", "Bearer " + instructorToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{}"))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(delete("/api/admin/sessions/{sessionId}", sessionId)
+                            .header("Authorization", "Bearer " + instructorToken))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(get("/api/admin/audit-logs")
+                            .param("studentId", studentId.toString())
+                            .header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.content[*].action", org.hamcrest.Matchers.hasItems(
+                            "SESSION_CREATED",
+                            "SESSION_ATTENDANCE_UPDATED"
+                    )));
+
+            mockMvc.perform(delete("/api/admin/students/{id}", studentId)
+                            .header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isNoContent());
+
+            mockMvc.perform(get("/api/admin/sessions")
+                            .param("from", "2026-12-14")
+                            .param("to", "2026-12-20")
+                            .header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(0)));
         } finally {
             userRepository.deleteById(instructorId);
         }

@@ -126,11 +126,15 @@ public class SecurityConfig {
                                 "/api/admin/students/summary",
                                 "/api/admin/students/*",
                                 "/api/admin/students/*/anamnesis",
-                                "/api/admin/students/*/training-notes"
+                                "/api/admin/students/*/training-notes",
+                                "/api/admin/sessions",
+                                "/api/admin/sessions/students/*"
                         ).hasAnyAuthority("SCOPE_ADMIN", "SCOPE_INSTRUCTOR")
                         .requestMatchers(HttpMethod.POST, "/api/admin/students/*/training-notes")
                         .hasAnyAuthority("SCOPE_ADMIN", "SCOPE_INSTRUCTOR")
                         .requestMatchers(HttpMethod.PUT, "/api/admin/students/*/training-notes/*")
+                        .hasAnyAuthority("SCOPE_ADMIN", "SCOPE_INSTRUCTOR")
+                        .requestMatchers(HttpMethod.PATCH, "/api/admin/sessions/*/attendance")
                         .hasAnyAuthority("SCOPE_ADMIN", "SCOPE_INSTRUCTOR")
                         .requestMatchers("/api/admin/**").hasAuthority("SCOPE_ADMIN")
                         .anyRequest().authenticated()
