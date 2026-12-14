@@ -42,6 +42,12 @@ app:
       max-failed-attempts: ${APP_LOGIN_LOCKOUT_MAX_ATTEMPTS:5}
       duration-minutes: ${APP_LOGIN_LOCKOUT_DURATION_MINUTES:15}
   rate-limit:
+    store: ${APP_RATE_LIMIT_STORE:memory}
+    redis:
+      url: ${APP_RATE_LIMIT_REDIS_URL:}
+      key-prefix: ${APP_RATE_LIMIT_REDIS_KEY_PREFIX:mkstudio:ratelimit:}
+      timeout-ms: ${APP_RATE_LIMIT_REDIS_TIMEOUT_MS:1500}
+      fallback-to-memory-on-error: ${APP_RATE_LIMIT_REDIS_FALLBACK_TO_MEMORY:true}
     login:
       max-requests: ${APP_RATE_LIMIT_LOGIN_MAX:10}
       window-minutes: ${APP_RATE_LIMIT_LOGIN_WINDOW_MINUTES:5}

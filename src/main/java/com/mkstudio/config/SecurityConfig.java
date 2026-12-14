@@ -2,7 +2,9 @@ package com.mkstudio.config;
 
 import com.mkstudio.observability.RequestIdFilter;
 import com.mkstudio.security.ClientIpResolver;
+import com.mkstudio.security.InMemoryRateLimitStore;
 import com.mkstudio.security.RateLimitFilter;
+import com.mkstudio.security.RateLimitStore;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -11,6 +13,7 @@ import java.util.Arrays;
 import java.util.List;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -73,9 +76,16 @@ public class SecurityConfig {
     private long registrationWindowMinutes;
 
     private final ClientIpResolver clientIpResolver;
+    private final RateLimitStore rateLimitStore;
 
-    public SecurityConfig(ClientIpResolver clientIpResolver) {
+    public SecurityConfig(
+            ClientIpResolver clientIpResolver,
+            ObjectProvider<RateLimitStore> rateLimitStoreProvider
+    ) {
         this.clientIpResolver = clientIpResolver;
+        this.rateLimitStore = rateLimitStoreProvider.getIfAvailable(
+                () -> new InMemoryRateLimitStore(Clock.systemUTC())
+        );
     }
 
     @Bean
@@ -143,7 +153,8 @@ public class SecurityConfig {
                                 registrationMaxRequests, Duration.ofMinutes(registrationWindowMinutes))
                 ),
                 clientIpResolver,
-                Clock.systemUTC()
+                Clock.systemUTC(),
+                rateLimitStore
         );
     }
 

@@ -72,3 +72,11 @@ Em produção no Supabase, os volumes PostgreSQL e backups utilizam criptografia
 - Defina `APP_MEDICAL_HISTORY_ENCRYPTION_KEY` com uma chave Base64 de 32 bytes (ex.: `openssl rand -base64 32`).
 - Registros legados gravados em texto plano continuam sendo lidos de forma transparente e passam a ser re-criptografados ao serem salvos novamente.
 - Para rotação sem indisponibilidade, mova a chave anterior para `APP_MEDICAL_HISTORY_ENCRYPTION_PREVIOUS_KEY` enquanto a nova chave fica em `APP_MEDICAL_HISTORY_ENCRYPTION_KEY`.
+
+## Rate Limiting Distribuído (Redis)
+
+Por padrão, o `RateLimitFilter` usa armazenamento em memória (`APP_RATE_LIMIT_STORE=memory`), adequado para uma única instância no plano free. Ao escalar horizontalmente para múltiplas réplicas, ative o armazenamento compartilhado via Redis:
+
+- `APP_RATE_LIMIT_STORE=redis`
+- `APP_RATE_LIMIT_REDIS_URL=redis://...` (ou `rediss://...` com TLS, como Upstash ou Render Key Value)
+- `APP_RATE_LIMIT_REDIS_FALLBACK_TO_MEMORY=true` (padrão) mantém o serviço operante com fallback em memória caso o Redis sofra indisponibilidade momentânea.
