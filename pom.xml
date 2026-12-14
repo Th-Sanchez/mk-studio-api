@@ -13,7 +13,7 @@
 
     <groupId>com.mkstudio</groupId>
     <artifactId>mk-studio-api</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>1.0.0</version>
     <name>mk-studio-api</name>
     <description>API REST do MK Studio Gym — Auto-cadastro (Anamnese Oficial) e Gestão de Alunos</description>
 
