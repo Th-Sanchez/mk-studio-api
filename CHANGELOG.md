@@ -6,6 +6,9 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e es
 
 ## [Unreleased]
 
+### Added
+- Workflow agendado `.github/workflows/uptime-check.yml` para monitoramento periódico do `/api/health` (`API_HEALTH_URL`) e cobertura de requisições `HEAD /api/health` em `SecurityWebMvcTest`.
+
 ## [1.0.0] - 2026-12-14
 
 ### Added

@@ -1,0 +1,71 @@
+name: Uptime Check — /api/health
+
+on:
+  schedule:
+    # A cada 10 minutos para monitorar disponibilidade e reduzir cold starts no Render
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      health_url:
+        description: "URL completa do endpoint /api/health (opcional; sobrescreve vars.API_HEALTH_URL)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uptime-check
+  cancel-in-progress: false
+
+jobs:
+  health-check:
+    name: Probe /api/health
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check API health endpoint
+        env:
+          INPUT_HEALTH_URL: ${{ inputs.health_url }}
+          VAR_API_HEALTH_URL: ${{ vars.API_HEALTH_URL }}
+        run: |
+          TARGET_URL="${INPUT_HEALTH_URL:-$VAR_API_HEALTH_URL}"
+          if [ -z "$TARGET_URL" ]; then
+            echo "::notice::Variável API_HEALTH_URL não configurada (Settings > Secrets and variables > Actions > Variables) — pulando uptime check."
+            exit 0
+          fi
+
+          METRICS="$(curl -sS \
+            --connect-timeout 15 \
+            --max-time 60 \
+            --retry 3 \
+            --retry-delay 10 \
+            --retry-all-errors \
+            -o response.json \
+            -w "%{http_code} %{time_total}" \
+            "$TARGET_URL")"
+
+          HTTP_CODE="$(printf '%s' "$METRICS" | awk '{print $1}')"
+          RESPONSE_TIME="$(printf '%s' "$METRICS" | awk '{print $2}')"
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "Falha no uptime check: HTTP $HTTP_CODE (tempo: ${RESPONSE_TIME}s)" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Health endpoint returned HTTP $HTTP_CODE"
+            exit 1
+          fi
+
+          if ! jq -e '.status == "UP"' response.json > /dev/null; then
+            echo "Falha no uptime check: payload inesperado (HTTP 200, tempo: ${RESPONSE_TIME}s)" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Health endpoint response did not report status=UP"
+            exit 1
+          fi
+
+          API_STATUS="$(jq -r '.status' response.json)"
+          {
+            echo "### Uptime Check — /api/health"
+            echo "- **Status:** \`$API_STATUS\`"
+            echo "- **HTTP:** \`$HTTP_CODE\`"
+            echo "- **Latência total:** \`${RESPONSE_TIME}s\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "API healthy (HTTP $HTTP_CODE, status=$API_STATUS, time=${RESPONSE_TIME}s)"

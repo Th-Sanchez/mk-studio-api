@@ -57,3 +57,10 @@ git tag -a vX.Y.Z -m "Release vX.Y.Z"
 git push origin main --follow-tags
 ```
 3. O workflow `.github/workflows/release.yml` valida o alinhamento entre a tag e o `pom.xml`, extrai as notas do `CHANGELOG.md` e cria a GitHub Release automaticamente.
+
+## Monitoramento de Uptime (`/api/health`)
+
+O endpoint público `/api/health` responde `GET` e `HEAD` com HTTP `200` e payload `{ "status": "UP", "service": "mk-studio-api", "timestamp": "..." }`.
+
+- **GitHub Actions agendado (`.github/workflows/uptime-check.yml`):** executa a cada 10 minutos (e sob demanda via `workflow_dispatch`), validando HTTP `200` + `status == "UP"`. Para ativá-lo, cadastre a variable `API_HEALTH_URL` em `Settings > Secrets and variables > Actions > Variables` (ex.: `https://<seu-servico>.onrender.com/api/health`).
+- **Monitor externo dedicado (recomendado em conjunto):** ferramentas gratuitas como UptimeRobot, Better Stack ou Cron-job.org podem sondar a mesma URL via `GET` ou `HEAD` a cada 5–10 minutos sem sofrer pausa por inatividade de repositório no GitHub Actions, garantindo alertas por e-mail e redução contínua de *cold start* no plano free do Render.
