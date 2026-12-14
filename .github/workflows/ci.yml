@@ -1,4 +1,4 @@
-name: CI — Build & Tests
+name: CI — Build, Tests & Deploy
 
 on:
   push:
@@ -14,11 +14,11 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  test:
-    name: Maven Test (Java 25)
+  unit-tests:
+    name: Unit & WebMvc Tests (Java 25)
     runs-on: ubuntu-latest
 
     steps:
@@ -32,8 +32,29 @@ jobs:
           java-version: "25"
           cache: maven
 
-      - name: Run unit tests
+      - name: Run unit and WebMvc tests
         run: mvn -B test
+
+  integration-tests:
+    name: Integration Tests (Postgres 17) & Package
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Java 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+
+      - name: Package application & compile tests
+        run: mvn -B package -DskipTests
+
+      - name: Run PostgreSQL integration tests (Failsafe)
+        run: mvn -B failsafe:integration-test failsafe:verify
 
   security-audit:
     name: Dependency & Vulnerability Audit
@@ -62,3 +83,21 @@ jobs:
           severity: "HIGH,CRITICAL"
           ignore-unfixed: true
           exit-code: "1"
+
+  deploy:
+    name: Deploy API to Render
+    needs: [unit-tests, integration-tests, security-audit]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Trigger Render Deploy Hook
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "::notice::Secret RENDER_DEPLOY_HOOK_URL não configurado — pulando acionamento automático de deploy no Render."
+            exit 0
+          fi
+          curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL" > /dev/null
+          echo "Deploy da API acionado no Render após CI verde."
