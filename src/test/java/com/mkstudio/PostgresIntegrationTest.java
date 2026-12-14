@@ -114,7 +114,7 @@ class PostgresIntegrationTest {
                 "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank",
                 String.class
         );
-        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7", "8", "9", "10");
+        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11");
 
         String token = loginAsAdmin("198.51.100.10");
         assertThat(token).isNotBlank();
@@ -1008,6 +1008,110 @@ class PostgresIntegrationTest {
                             .header("Authorization", "Bearer " + adminToken))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$", hasSize(0)));
+        } finally {
+            userRepository.deleteById(instructorId);
+        }
+    }
+
+    @Test
+    void billingPaymentsRbacAuditAndCascadeDeleteFlow() throws Exception {
+        PublicRegistrationResponse registered = studentService.register(
+                registrationRequest("Patrícia Rocha", "11911112222", cleanMedicalHistory()),
+                "198.51.100.80",
+                "IntegrationTest"
+        );
+        UUID studentId = registered.studentId();
+        String adminToken = loginAsAdmin("198.51.100.81");
+
+        MvcResult instructorCreated = mockMvc.perform(post("/api/admin/users")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Instrutor Sem Financeiro",
+                                  "email": "sem.financeiro@mkstudio.local",
+                                  "password": "Instrutor123",
+                                  "role": "INSTRUCTOR"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn();
+        UUID instructorId = UUID.fromString(JsonPath.read(instructorCreated.getResponse().getContentAsString(), "$.id"));
+
+        try {
+            MvcResult createdPayment = mockMvc.perform(post("/api/admin/payments")
+                            .header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "studentId": "%s",
+                                      "description": "Plano Mensal Dezembro",
+                                      "referenceMonth": "2026-12",
+                                      "amountCents": 45000,
+                                      "dueDate": "2026-12-10"
+                                    }
+                                    """.formatted(studentId)))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.status").value("PENDING"))
+                    .andExpect(jsonPath("$.amountCents").value(45000))
+                    .andReturn();
+            String paymentId = JsonPath.read(createdPayment.getResponse().getContentAsString(), "$.id");
+
+            MvcResult instructorLogin = mockMvc.perform(post("/api/auth/login")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.82");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "email": "sem.financeiro@mkstudio.local",
+                                      "password": "Instrutor123"
+                                    }
+                                    """))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String instructorToken = JsonPath.read(instructorLogin.getResponse().getContentAsString(), "$.accessToken");
+
+            mockMvc.perform(get("/api/admin/payments")
+                            .header("Authorization", "Bearer " + instructorToken))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(patch("/api/admin/payments/{paymentId}/pay", paymentId)
+                            .header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"paymentMethod\":\"PIX\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("PAID"))
+                    .andExpect(jsonPath("$.paymentMethod").value("PIX"))
+                    .andExpect(jsonPath("$.paidAt").isNotEmpty());
+
+            mockMvc.perform(get("/api/admin/payments")
+                            .param("referenceMonth", "2026-12")
+                            .param("studentId", studentId.toString())
+                            .header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.receivedAmountCents").value(45000))
+                    .andExpect(jsonPath("$.paidCount").value(1));
+
+            mockMvc.perform(get("/api/admin/audit-logs")
+                            .param("studentId", studentId.toString())
+                            .header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.content[*].action", org.hamcrest.Matchers.hasItems(
+                            "PAYMENT_CREATED",
+                            "PAYMENT_MARKED_PAID"
+                    )));
+
+            mockMvc.perform(delete("/api/admin/students/{id}", studentId)
+                            .header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isNoContent());
+
+            mockMvc.perform(get("/api/admin/payments")
+                            .param("referenceMonth", "2026-12")
+                            .header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.payments", hasSize(0)));
         } finally {
             userRepository.deleteById(instructorId);
         }

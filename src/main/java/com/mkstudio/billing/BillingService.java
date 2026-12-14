@@ -1,0 +1,226 @@
+package com.mkstudio.billing;
+
+import com.mkstudio.audit.AuditActor;
+import com.mkstudio.billing.dto.CreatePaymentRequest;
+import com.mkstudio.billing.dto.MarkPaymentPaidRequest;
+import com.mkstudio.billing.dto.MonthlyBillingSummaryResponse;
+import com.mkstudio.billing.dto.PaymentResponse;
+import com.mkstudio.common.NormalizationUtils;
+import com.mkstudio.common.ResourceNotFoundException;
+import com.mkstudio.student.Student;
+import com.mkstudio.student.StudentRepository;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.time.format.DateTimeParseException;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class BillingService {
+
+    private final StudentPaymentRepository paymentRepository;
+    private final StudentRepository studentRepository;
+    private final Clock clock;
+
+    @Autowired
+    public BillingService(StudentPaymentRepository paymentRepository, StudentRepository studentRepository) {
+        this(paymentRepository, studentRepository, Clock.systemDefaultZone());
+    }
+
+    BillingService(StudentPaymentRepository paymentRepository, StudentRepository studentRepository, Clock clock) {
+        this.paymentRepository = paymentRepository;
+        this.studentRepository = studentRepository;
+        this.clock = clock;
+    }
+
+    @Transactional(readOnly = true)
+    public MonthlyBillingSummaryResponse getMonthlyBilling(
+            String referenceMonth,
+            UUID studentId,
+            String statusFilter
+    ) {
+        String effectiveMonth = normalizeReferenceMonth(referenceMonth);
+        LocalDate today = LocalDate.now(clock);
+
+        List<PaymentResponse> monthPayments = paymentRepository
+                .findAllByReferenceMonthOrderByDueDateAscCreatedAtAsc(effectiveMonth)
+                .stream()
+                .filter(p -> studentId == null || p.getStudent().getId().equals(studentId))
+                .map(p -> PaymentResponse.from(p, today))
+                .toList();
+
+        long paidCount = 0;
+        long pendingCount = 0;
+        long overdueCount = 0;
+        long canceledCount = 0;
+        long receivedAmountCents = 0;
+        long pendingAmountCents = 0;
+        long overdueAmountCents = 0;
+
+        for (PaymentResponse item : monthPayments) {
+            switch (item.status()) {
+                case PAID -> {
+                    paidCount++;
+                    receivedAmountCents += item.amountCents();
+                }
+                case PENDING -> {
+                    pendingCount++;
+                    pendingAmountCents += item.amountCents();
+                    if (item.overdue()) {
+                        overdueCount++;
+                        overdueAmountCents += item.amountCents();
+                    }
+                }
+                case CANCELED -> canceledCount++;
+            }
+        }
+
+        long expectedAmountCents = receivedAmountCents + pendingAmountCents;
+
+        List<PaymentResponse> filtered = monthPayments.stream()
+                .filter(item -> matchesFilter(item, statusFilter))
+                .toList();
+
+        return new MonthlyBillingSummaryResponse(
+                effectiveMonth,
+                monthPayments.size(),
+                paidCount,
+                pendingCount,
+                overdueCount,
+                canceledCount,
+                expectedAmountCents,
+                receivedAmountCents,
+                pendingAmountCents,
+                overdueAmountCents,
+                filtered
+        );
+    }
+
+    @Transactional(readOnly = true)
+    public List<PaymentResponse> listStudentPayments(UUID studentId) {
+        if (!studentRepository.existsById(studentId)) {
+            throw new ResourceNotFoundException("Aluno não encontrado.");
+        }
+        LocalDate today = LocalDate.now(clock);
+        return paymentRepository.findAllByStudentIdOrderByDueDateDescCreatedAtDesc(studentId)
+                .stream()
+                .map(p -> PaymentResponse.from(p, today))
+                .toList();
+    }
+
+    @Transactional
+    public PaymentResponse create(CreatePaymentRequest request, AuditActor actor) {
+        Student student = studentRepository.findById(request.studentId())
+                .orElseThrow(() -> new ResourceNotFoundException("Aluno não encontrado."));
+        String referenceMonth = normalizeReferenceMonth(request.referenceMonth());
+        String description = NormalizationUtils.trimToNull(request.description());
+        if (description == null) {
+            throw new IllegalArgumentException("Informe a descrição da cobrança.");
+        }
+
+        StudentPayment payment = new StudentPayment();
+        payment.setStudent(student);
+        payment.setDescription(description);
+        payment.setReferenceMonth(referenceMonth);
+        payment.setAmountCents(request.amountCents());
+        payment.setDueDate(request.dueDate());
+        payment.setStatus(PaymentStatus.PENDING);
+        payment.setPaymentMethod(request.paymentMethod());
+        payment.setNotes(NormalizationUtils.trimToNull(request.notes()));
+        if (actor != null) {
+            payment.setCreatedByUserId(actor.userId());
+            payment.setCreatedByName(resolveActorDisplayName(actor));
+        }
+
+        return PaymentResponse.from(paymentRepository.save(payment), LocalDate.now(clock));
+    }
+
+    @Transactional
+    public PaymentResponse markPaid(UUID paymentId, MarkPaymentPaidRequest request) {
+        StudentPayment payment = paymentRepository.findWithStudentById(paymentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Cobrança não encontrada."));
+
+        if (payment.getStatus() == PaymentStatus.CANCELED) {
+            throw new IllegalArgumentException("Não é possível dar baixa em uma cobrança cancelada.");
+        }
+
+        payment.setStatus(PaymentStatus.PAID);
+        payment.setPaymentMethod(request.paymentMethod());
+        payment.setPaidAt(request.paidAt() != null ? request.paidAt() : Instant.now(clock));
+        if (request.notes() != null) {
+            payment.setNotes(NormalizationUtils.trimToNull(request.notes()));
+        }
+
+        return PaymentResponse.from(paymentRepository.save(payment), LocalDate.now(clock));
+    }
+
+    @Transactional
+    public PaymentResponse reopen(UUID paymentId) {
+        StudentPayment payment = paymentRepository.findWithStudentById(paymentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Cobrança não encontrada."));
+        payment.setStatus(PaymentStatus.PENDING);
+        payment.setPaidAt(null);
+        return PaymentResponse.from(paymentRepository.save(payment), LocalDate.now(clock));
+    }
+
+    @Transactional
+    public PaymentResponse cancel(UUID paymentId) {
+        StudentPayment payment = paymentRepository.findWithStudentById(paymentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Cobrança não encontrada."));
+        payment.setStatus(PaymentStatus.CANCELED);
+        payment.setPaidAt(null);
+        return PaymentResponse.from(paymentRepository.save(payment), LocalDate.now(clock));
+    }
+
+    @Transactional
+    public UUID delete(UUID paymentId) {
+        StudentPayment payment = paymentRepository.findWithStudentById(paymentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Cobrança não encontrada."));
+        UUID studentId = payment.getStudent().getId();
+        paymentRepository.delete(payment);
+        return studentId;
+    }
+
+    private String normalizeReferenceMonth(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return YearMonth.now(clock).toString();
+        }
+        String trimmed = raw.trim();
+        try {
+            return YearMonth.parse(trimmed).toString();
+        } catch (DateTimeParseException ex) {
+            throw new IllegalArgumentException("Mês de referência inválido (use AAAA-MM).");
+        }
+    }
+
+    private static boolean matchesFilter(PaymentResponse item, String statusFilter) {
+        if (statusFilter == null || statusFilter.isBlank() || "ALL".equalsIgnoreCase(statusFilter)) {
+            return true;
+        }
+        String normalized = statusFilter.trim().toUpperCase(Locale.ROOT);
+        if ("OVERDUE".equals(normalized)) {
+            return item.overdue();
+        }
+        try {
+            return item.status() == PaymentStatus.valueOf(normalized);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("Filtro de status inválido: " + statusFilter);
+        }
+    }
+
+    private static String resolveActorDisplayName(AuditActor actor) {
+        if (actor.name() != null && !actor.name().isBlank()) {
+            return actor.name().trim();
+        }
+        if (actor.email() != null && !actor.email().isBlank()) {
+            return actor.email().trim();
+        }
+        return "Personal";
+    }
+}

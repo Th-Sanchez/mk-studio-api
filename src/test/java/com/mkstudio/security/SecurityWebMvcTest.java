@@ -22,6 +22,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.mkstudio.audit.AdminAuditLogController;
 import com.mkstudio.audit.AuditAction;
 import com.mkstudio.audit.AuditLogService;
+import com.mkstudio.billing.AdminBillingController;
+import com.mkstudio.billing.BillingService;
+import com.mkstudio.billing.PaymentMethod;
+import com.mkstudio.billing.PaymentStatus;
+import com.mkstudio.billing.dto.MonthlyBillingSummaryResponse;
+import com.mkstudio.billing.dto.PaymentResponse;
 import com.mkstudio.auth.AccountLockedException;
 import com.mkstudio.auth.AuthController;
 import com.mkstudio.auth.AuthMessageResponse;
@@ -76,7 +82,8 @@ import org.springframework.test.web.servlet.MockMvc;
         AdminStudentController.class,
         AdminAuditLogController.class,
         AdminUserController.class,
-        AdminTrainingSessionController.class
+        AdminTrainingSessionController.class,
+        AdminBillingController.class
 })
 @Import({SecurityConfig.class, ClientIpResolver.class, GlobalExceptionHandler.class, RequestIdFilter.class})
 @TestPropertySource(properties = {
@@ -102,6 +109,9 @@ class SecurityWebMvcTest {
 
     @MockitoBean
     private TrainingSessionService trainingSessionService;
+
+    @MockitoBean
+    private BillingService billingService;
 
     @Test
     void publicHealthEndpointIsAccessibleWithoutAuth() throws Exception {
@@ -717,6 +727,68 @@ class SecurityWebMvcTest {
                 .andExpect(status().isCreated());
 
         mockMvc.perform(delete("/api/admin/sessions/{sessionId}", sessionId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void paymentsEndpointsRequireAdminScopeAndRejectInstructors() throws Exception {
+        UUID studentId = UUID.randomUUID();
+        UUID paymentId = UUID.randomUUID();
+        PaymentResponse sample = new PaymentResponse(
+                paymentId,
+                studentId,
+                "Maria Silva",
+                "11987654321",
+                "Mensalidade Dezembro",
+                "2026-12",
+                35000,
+                LocalDate.of(2026, 12, 10),
+                PaymentStatus.PAID,
+                false,
+                PaymentMethod.PIX,
+                Instant.now(),
+                null,
+                "Personal MK",
+                Instant.now(),
+                Instant.now()
+        );
+        when(billingService.getMonthlyBilling(any(), any(), any()))
+                .thenReturn(new MonthlyBillingSummaryResponse("2026-12", 1, 1, 0, 0, 0, 35000, 35000, 0, 0, List.of(sample)));
+        when(billingService.create(any(), any())).thenReturn(sample);
+        when(billingService.delete(paymentId)).thenReturn(studentId);
+
+        mockMvc.perform(get("/api/admin/payments"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/admin/payments")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/admin/payments/students/{studentId}", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/admin/payments")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.receivedAmountCents").value(35000));
+
+        mockMvc.perform(post("/api/admin/payments")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "studentId": "%s",
+                                  "description": "Mensalidade Dezembro",
+                                  "referenceMonth": "2026-12",
+                                  "amountCents": 35000,
+                                  "dueDate": "2026-12-10"
+                                }
+                                """.formatted(studentId)))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(delete("/api/admin/payments/{paymentId}", paymentId)
                         .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
                 .andExpect(status().isNoContent());
     }

@@ -7,6 +7,7 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e es
 ## [Unreleased]
 
 ### Added
+- Gestão financeira e controle de mensalidades (`PEL-11` Fase 2): migração Flyway `V11__create_student_payments.sql`, endpoints `/api/admin/payments` (resumo financeiro mensal em centavos com detecção de atraso, histórico por aluno, criação de cobranças, baixa com forma de pagamento, reabertura, cancelamento e exclusão) restritos a `ADMIN` e eventos de auditoria `PAYMENT_*`.
 - Agenda de sessões e controle de presença (`PEL-11` Fase 1): migração Flyway `V10__create_training_sessions.sql`, endpoints `/api/admin/sessions` (listagem por intervalo, criação com detecção de conflito de horário `409`, atualização, check-in de presença e histórico de frequência do aluno em `/students/{studentId}`), regras RBAC liberando leitura e check-in para `INSTRUCTOR` e eventos de auditoria `SESSION_*`.
 - Armazenamento distribuído opcional via Redis (Lettuce + script Lua atômico de janela fixa) para `RateLimitFilter` através de `APP_RATE_LIMIT_STORE=redis` e `APP_RATE_LIMIT_REDIS_URL`, com fallback seguro em memória e testes de integração contra Redis 7 real.
 - Criptografia autenticada opcional em nível de aplicação (`AES-256-GCM`) para `student_anamneses.medical_history` via `APP_MEDICAL_HISTORY_ENCRYPTION_KEY` e suporte a rotação de chaves (`APP_MEDICAL_HISTORY_ENCRYPTION_PREVIOUS_KEY`), mantendo compatibilidade de leitura com registros JSONB legados em texto plano.
