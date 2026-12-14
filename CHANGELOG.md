@@ -7,6 +7,7 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e es
 ## [Unreleased]
 
 ### Added
+- Criptografia autenticada opcional em nível de aplicação (`AES-256-GCM`) para `student_anamneses.medical_history` via `APP_MEDICAL_HISTORY_ENCRYPTION_KEY` e suporte a rotação de chaves (`APP_MEDICAL_HISTORY_ENCRYPTION_PREVIOUS_KEY`), mantendo compatibilidade de leitura com registros JSONB legados em texto plano.
 - Workflow agendado `.github/workflows/uptime-check.yml` para monitoramento periódico do `/api/health` (`API_HEALTH_URL`) e cobertura de requisições `HEAD /api/health` em `SecurityWebMvcTest`.
 
 ## [1.0.0] - 2026-12-14

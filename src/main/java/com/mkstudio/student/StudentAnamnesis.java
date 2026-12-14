@@ -1,8 +1,10 @@
 package com.mkstudio.student;
 
+import com.mkstudio.security.MedicalHistoryJsonConverter;
 import com.mkstudio.student.model.MedicalHistory;
 import com.mkstudio.student.model.PhysicalActivityHistory;
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
@@ -30,6 +32,7 @@ public class StudentAnamnesis {
     @JoinColumn(name = "student_id", nullable = false)
     private Student student;
 
+    @Convert(converter = MedicalHistoryJsonConverter.class)
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "medical_history", nullable = false, columnDefinition = "jsonb")
     private MedicalHistory medicalHistory;

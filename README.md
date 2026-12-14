@@ -64,3 +64,11 @@ O endpoint público `/api/health` responde `GET` e `HEAD` com HTTP `200` e paylo
 
 - **GitHub Actions agendado (`.github/workflows/uptime-check.yml`):** executa a cada 10 minutos (e sob demanda via `workflow_dispatch`), validando HTTP `200` + `status == "UP"`. Para ativá-lo, cadastre a variable `API_HEALTH_URL` em `Settings > Secrets and variables > Actions > Variables` (ex.: `https://<seu-servico>.onrender.com/api/health`).
 - **Monitor externo dedicado (recomendado em conjunto):** ferramentas gratuitas como UptimeRobot, Better Stack ou Cron-job.org podem sondar a mesma URL via `GET` ou `HEAD` a cada 5–10 minutos sem sofrer pausa por inatividade de repositório no GitHub Actions, garantindo alertas por e-mail e redução contínua de *cold start* no plano free do Render.
+
+## Segurança e Criptografia (`medical_history`)
+
+Em produção no Supabase, os volumes PostgreSQL e backups utilizam criptografia em repouso AES-256 e tráfego TLS (`sslmode=require`). Como camada adicional de defesa em profundidade para dados clínicos sensíveis (LGPD Art. 11), `mk-studio-api` suporta criptografia autenticada em nível de aplicação (`AES-256-GCM`) para `student_anamneses.medical_history`:
+
+- Defina `APP_MEDICAL_HISTORY_ENCRYPTION_KEY` com uma chave Base64 de 32 bytes (ex.: `openssl rand -base64 32`).
+- Registros legados gravados em texto plano continuam sendo lidos de forma transparente e passam a ser re-criptografados ao serem salvos novamente.
+- Para rotação sem indisponibilidade, mova a chave anterior para `APP_MEDICAL_HISTORY_ENCRYPTION_PREVIOUS_KEY` enquanto a nova chave fica em `APP_MEDICAL_HISTORY_ENCRYPTION_KEY`.
