@@ -1,0 +1,18 @@
+package com.mkstudio.notification;
+
+import java.util.UUID;
+
+public interface WhatsAppNotifier {
+
+    void sendStudentRegistrationConfirmation(
+            UUID studentId,
+            String studentFullName,
+            String normalizedStudentPhone
+    );
+
+    void sendStudioHealthAlertsNotification(
+            UUID studentId,
+            String studentFullName,
+            int healthAlertsCount
+    );
+}

@@ -56,6 +56,13 @@ app:
   mail:
     resend-api-key: ${APP_RESEND_API_KEY:}
     from: ${APP_MAIL_FROM:MK Studio <no-reply@mkstudio.local>}
+  whatsapp:
+    enabled: ${APP_WHATSAPP_ENABLED:false}
+    api-base-url: ${APP_WHATSAPP_API_BASE_URL:https://graph.facebook.com/v21.0}
+    phone-number-id: ${APP_WHATSAPP_PHONE_NUMBER_ID:}
+    access-token: ${APP_WHATSAPP_ACCESS_TOKEN:}
+    studio-phone: ${APP_WHATSAPP_STUDIO_PHONE:}
+    country-code: ${APP_WHATSAPP_COUNTRY_CODE:55}
   retention:
     inactive-days: ${APP_RETENTION_INACTIVE_DAYS:730}
     auto-purge-enabled: ${APP_RETENTION_AUTO_PURGE_ENABLED:false}

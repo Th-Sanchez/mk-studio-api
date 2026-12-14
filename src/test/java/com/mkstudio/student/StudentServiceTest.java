@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 
 import com.mkstudio.common.ConflictException;
 import com.mkstudio.common.ResourceNotFoundException;
+import com.mkstudio.notification.StudentRegisteredEvent;
 import com.mkstudio.student.dto.AnamnesisHistoryItemResponse;
 import com.mkstudio.student.dto.CreateReassessmentRequest;
 import com.mkstudio.student.dto.PagedResponse;
@@ -37,6 +38,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 
@@ -608,6 +610,63 @@ class StudentServiceTest {
         studentService.updateStatus(studentId, StudentStatus.ACTIVE);
         assertThat(student.getStatus()).isEqualTo(StudentStatus.ACTIVE);
         assertThat(student.getInactivatedAt()).isNull();
+    }
+
+    @Test
+    void registerPublishesStudentRegisteredEventAfterSaveAndNotOnDuplicatePhone() {
+        ApplicationEventPublisher eventPublisher = org.mockito.Mockito.mock(ApplicationEventPublisher.class);
+        StudentService serviceWithEvents = new StudentService(
+                studentRepository,
+                anamnesisRepository,
+                new StudentPdfService(),
+                null,
+                eventPublisher
+        );
+
+        stubSaveGeneratingIds();
+        MedicalHistory history = medicalHistoryWithAlerts();
+        when(studentRepository.existsByPhone("11987654321")).thenReturn(false);
+
+        PublicRegistrationResponse response = serviceWithEvents.register(
+                buildRegistrationRequest(
+                        "(11) 98765-4321",
+                        "(11) 3333-4444",
+                        "12970-000",
+                        "SP",
+                        PrimaryGoal.MUSCLE_HYPERTROPHY,
+                        null,
+                        history,
+                        "data:image/png;base64,abc123"
+                ),
+                "127.0.0.1",
+                "JUnit"
+        );
+
+        ArgumentCaptor<StudentRegisteredEvent> eventCaptor = ArgumentCaptor.forClass(StudentRegisteredEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        StudentRegisteredEvent published = eventCaptor.getValue();
+        assertThat(published.studentId()).isEqualTo(response.studentId());
+        assertThat(published.studentFullName()).isEqualTo("Maria Silva");
+        assertThat(published.normalizedStudentPhone()).isEqualTo("11987654321");
+        assertThat(published.healthAlertsCount()).isEqualTo(HealthAlertExtractor.extractAlerts(history).size());
+
+        org.mockito.Mockito.reset(eventPublisher);
+        when(studentRepository.existsByPhone("11987654321")).thenReturn(true);
+        assertThatThrownBy(() -> serviceWithEvents.register(
+                buildRegistrationRequest(
+                        "(11) 98765-4321",
+                        "(11) 3333-4444",
+                        "12970-000",
+                        "SP",
+                        PrimaryGoal.MUSCLE_HYPERTROPHY,
+                        null,
+                        history,
+                        "data:image/png;base64,abc123"
+                ),
+                "127.0.0.1",
+                "JUnit"
+        )).isInstanceOf(ConflictException.class);
+        verify(eventPublisher, never()).publishEvent(any());
     }
 
     private void stubSaveGeneratingIds() {

@@ -3,6 +3,7 @@ package com.mkstudio.student;
 import com.mkstudio.common.ConflictException;
 import com.mkstudio.common.NormalizationUtils;
 import com.mkstudio.common.ResourceNotFoundException;
+import com.mkstudio.notification.StudentRegisteredEvent;
 import com.mkstudio.student.dto.AnamnesisHistoryItemResponse;
 import com.mkstudio.student.dto.CreateReassessmentRequest;
 import com.mkstudio.student.dto.PagedResponse;
@@ -26,6 +27,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -41,13 +43,20 @@ public class StudentService {
     private final StudentAnamnesisRepository anamnesisRepository;
     private final StudentPdfService studentPdfService;
     private final StudentTrainingNoteRepository trainingNoteRepository;
+    private final ApplicationEventPublisher eventPublisher;
 
     public StudentService(
             StudentRepository studentRepository,
             StudentAnamnesisRepository anamnesisRepository,
             StudentPdfService studentPdfService
     ) {
-        this(studentRepository, anamnesisRepository, studentPdfService, (StudentTrainingNoteRepository) null);
+        this(
+                studentRepository,
+                anamnesisRepository,
+                studentPdfService,
+                (StudentTrainingNoteRepository) null,
+                (ApplicationEventPublisher) null
+        );
     }
 
     @Autowired
@@ -55,26 +64,30 @@ public class StudentService {
             StudentRepository studentRepository,
             StudentAnamnesisRepository anamnesisRepository,
             StudentPdfService studentPdfService,
-            ObjectProvider<StudentTrainingNoteRepository> trainingNoteRepositoryProvider
+            ObjectProvider<StudentTrainingNoteRepository> trainingNoteRepositoryProvider,
+            ObjectProvider<ApplicationEventPublisher> eventPublisherProvider
     ) {
         this(
                 studentRepository,
                 anamnesisRepository,
                 studentPdfService,
-                trainingNoteRepositoryProvider != null ? trainingNoteRepositoryProvider.getIfAvailable() : null
+                trainingNoteRepositoryProvider != null ? trainingNoteRepositoryProvider.getIfAvailable() : null,
+                eventPublisherProvider != null ? eventPublisherProvider.getIfAvailable() : null
         );
     }
 
-    private StudentService(
+    StudentService(
             StudentRepository studentRepository,
             StudentAnamnesisRepository anamnesisRepository,
             StudentPdfService studentPdfService,
-            StudentTrainingNoteRepository trainingNoteRepository
+            StudentTrainingNoteRepository trainingNoteRepository,
+            ApplicationEventPublisher eventPublisher
     ) {
         this.studentRepository = studentRepository;
         this.anamnesisRepository = anamnesisRepository;
         this.studentPdfService = studentPdfService;
         this.trainingNoteRepository = trainingNoteRepository;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional
@@ -165,6 +178,15 @@ public class StudentService {
         anamnesis.setSignerUserAgent(truncate(NormalizationUtils.trimToNull(userAgent), 300));
 
         StudentAnamnesis savedAnamnesis = anamnesisRepository.save(anamnesis);
+
+        if (eventPublisher != null) {
+            eventPublisher.publishEvent(new StudentRegisteredEvent(
+                    savedStudent.getId(),
+                    savedStudent.getFullName(),
+                    savedStudent.getPhone(),
+                    alerts.size()
+            ));
+        }
 
         return new PublicRegistrationResponse(
                 savedStudent.getId(),
