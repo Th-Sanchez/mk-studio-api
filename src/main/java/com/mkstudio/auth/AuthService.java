@@ -39,10 +39,12 @@ public class AuthService {
 
     private final UserRepository userRepository;
     private final PasswordResetTokenRepository tokenRepository;
+    private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtEncoder jwtEncoder;
     private final PasswordResetNotifier passwordResetNotifier;
     private final long jwtExpirationSeconds;
+    private final long refreshTokenExpirationSeconds;
     private final long passwordResetExpirationMinutes;
     private final String frontendBaseUrl;
     private final int maxFailedLoginAttempts;
@@ -51,10 +53,12 @@ public class AuthService {
     public AuthService(
             UserRepository userRepository,
             PasswordResetTokenRepository tokenRepository,
+            RefreshTokenRepository refreshTokenRepository,
             PasswordEncoder passwordEncoder,
             JwtEncoder jwtEncoder,
             PasswordResetNotifier passwordResetNotifier,
             @Value("${app.security.jwt-expiration-seconds}") long jwtExpirationSeconds,
+            @Value("${app.security.refresh-token-expiration-seconds:604800}") long refreshTokenExpirationSeconds,
             @Value("${app.security.password-reset-expiration-minutes:30}") long passwordResetExpirationMinutes,
             @Value("${app.frontend.base-url:http://localhost:5173}") String frontendBaseUrl,
             @Value("${app.security.login-lockout.max-failed-attempts:5}") int maxFailedLoginAttempts,
@@ -62,10 +66,12 @@ public class AuthService {
     ) {
         this.userRepository = userRepository;
         this.tokenRepository = tokenRepository;
+        this.refreshTokenRepository = refreshTokenRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtEncoder = jwtEncoder;
         this.passwordResetNotifier = passwordResetNotifier;
         this.jwtExpirationSeconds = jwtExpirationSeconds;
+        this.refreshTokenExpirationSeconds = Math.max(60L, refreshTokenExpirationSeconds);
         this.passwordResetExpirationMinutes = passwordResetExpirationMinutes;
         this.frontendBaseUrl = normalizeBaseUrl(frontendBaseUrl);
         this.maxFailedLoginAttempts = Math.max(1, maxFailedLoginAttempts);
@@ -74,6 +80,11 @@ public class AuthService {
 
     @Transactional(noRollbackFor = {BadCredentialsException.class, AccountLockedException.class})
     public LoginResponse login(LoginRequest request) {
+        return loginWithSession(request).response();
+    }
+
+    @Transactional(noRollbackFor = {BadCredentialsException.class, AccountLockedException.class})
+    public AuthSessionResult loginWithSession(LoginRequest request) {
         String email = NormalizationUtils.normalizeEmail(request.email());
         User user = userRepository.findByEmailIgnoreCase(email)
                 .orElseThrow(() -> new BadCredentialsException("E-mail ou senha inválidos."));
@@ -128,34 +139,96 @@ public class AuthService {
             userRepository.save(user);
         }
 
-        JwtClaimsSet claims = JwtClaimsSet.builder()
-                .issuer("mk-studio-api")
-                .issuedAt(now)
-                .expiresAt(now.plusSeconds(jwtExpirationSeconds))
-                .subject(user.getId().toString())
-                .claim("email", user.getEmail())
-                .claim("name", user.getName())
-                .claim("scope", user.getRole().name())
-                .build();
+        return issueSessionForUser(user, UUID.randomUUID(), now).session();
+    }
 
-        JwsHeader jwsHeader = JwsHeader.with(MacAlgorithm.HS256).build();
-        String token = jwtEncoder.encode(JwtEncoderParameters.from(jwsHeader, claims)).getTokenValue();
+    @Transactional(noRollbackFor = BadCredentialsException.class)
+    public AuthSessionResult refreshSession(String rawRefreshToken) {
+        if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
+            throw new BadCredentialsException("Sessão expirada. Faça login novamente.");
+        }
 
-        return new LoginResponse(
-                token,
-                "Bearer",
-                jwtExpirationSeconds,
-                new LoginResponse.AuthenticatedUser(
-                        user.getId(),
-                        user.getName(),
-                        user.getEmail(),
-                        user.getRole().name()
-                )
+        RefreshToken stored = refreshTokenRepository.findByTokenHash(sha256Hex(rawRefreshToken.trim()))
+                .orElseThrow(() -> new BadCredentialsException("Sessão expirada. Faça login novamente."));
+
+        Instant now = Instant.now();
+        if (stored.getRevokedAt() != null) {
+            log.warn(
+                    "Tentativa de reutilização de refresh token revogado: userId={}, familyId={}",
+                    stored.getUser().getId(),
+                    stored.getFamilyId()
+            );
+            refreshTokenRepository.revokeAllActiveByFamilyId(stored.getFamilyId(), now);
+            throw new BadCredentialsException("Sessão invalidada por segurança. Faça login novamente.");
+        }
+
+        if (stored.getExpiresAt().isBefore(now)) {
+            stored.setRevokedAt(now);
+            refreshTokenRepository.save(stored);
+            throw new BadCredentialsException("Sessão expirada. Faça login novamente.");
+        }
+
+        User user = stored.getUser();
+        if (!user.isActive()) {
+            refreshTokenRepository.revokeAllActiveByUserId(user.getId(), now);
+            throw new BadCredentialsException("Conta desativada. Entre em contato com o administrador.");
+        }
+
+        IssuedSession issued = issueSessionForUser(user, stored.getFamilyId(), now);
+        stored.setRevokedAt(now);
+        stored.setReplacedByTokenId(issued.refreshTokenEntity().getId());
+        refreshTokenRepository.save(stored);
+
+        return issued.session();
+    }
+
+    @Transactional
+    public void logoutSession(String rawRefreshToken) {
+        if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
+            return;
+        }
+        refreshTokenRepository.findByTokenHash(sha256Hex(rawRefreshToken.trim()))
+                .ifPresent(token -> {
+                    if (token.getRevokedAt() == null) {
+                        token.setRevokedAt(Instant.now());
+                        refreshTokenRepository.save(token);
+                    }
+                });
+    }
+
+    @Transactional(readOnly = true)
+    public LoginResponse.AuthenticatedUser getCurrentUser(Authentication authentication) {
+        User user = resolveAuthenticatedUser(authentication);
+        if (!user.isActive()) {
+            throw new BadCredentialsException("Conta desativada. Entre em contato com o administrador.");
+        }
+        return new LoginResponse.AuthenticatedUser(
+                user.getId(),
+                user.getName(),
+                user.getEmail(),
+                user.getRole().name()
         );
     }
 
     @Transactional
     public AuthMessageResponse changePassword(Authentication authentication, ChangePasswordRequest request) {
+        return updatePasswordAndRevokeSessions(authentication, request).message();
+    }
+
+    @Transactional
+    public PasswordChangeSessionResult changePasswordWithSession(
+            Authentication authentication,
+            ChangePasswordRequest request
+    ) {
+        PasswordUpdateOutcome outcome = updatePasswordAndRevokeSessions(authentication, request);
+        AuthSessionResult newSession = issueSessionForUser(outcome.user(), UUID.randomUUID(), outcome.now()).session();
+        return new PasswordChangeSessionResult(outcome.message(), newSession);
+    }
+
+    private PasswordUpdateOutcome updatePasswordAndRevokeSessions(
+            Authentication authentication,
+            ChangePasswordRequest request
+    ) {
         User user = resolveAuthenticatedUser(authentication);
         if (!user.isActive()) {
             throw new BadCredentialsException("Conta desativada. Entre em contato com o administrador.");
@@ -171,12 +244,14 @@ public class AuthService {
             throw new IllegalArgumentException("A nova senha deve ser diferente da senha atual.");
         }
 
+        Instant now = Instant.now();
         user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
         user.resetLoginLockout();
         userRepository.save(user);
-        tokenRepository.markAllUnusedAsUsedByUserId(user.getId(), Instant.now());
+        tokenRepository.markAllUnusedAsUsedByUserId(user.getId(), now);
+        refreshTokenRepository.revokeAllActiveByUserId(user.getId(), now);
 
-        return new AuthMessageResponse("Senha alterada com sucesso.");
+        return new PasswordUpdateOutcome(user, now, new AuthMessageResponse("Senha alterada com sucesso."));
     }
 
     @Transactional
@@ -240,8 +315,52 @@ public class AuthService {
         resetToken.setUsedAt(now);
         tokenRepository.save(resetToken);
         tokenRepository.markAllUnusedAsUsedByUserId(user.getId(), now);
+        refreshTokenRepository.revokeAllActiveByUserId(user.getId(), now);
 
         return new AuthMessageResponse("Senha redefinida com sucesso. Faça login com sua nova senha.");
+    }
+
+    private IssuedSession issueSessionForUser(User user, UUID familyId, Instant now) {
+        JwtClaimsSet claims = JwtClaimsSet.builder()
+                .issuer("mk-studio-api")
+                .issuedAt(now)
+                .expiresAt(now.plusSeconds(jwtExpirationSeconds))
+                .subject(user.getId().toString())
+                .claim("email", user.getEmail())
+                .claim("name", user.getName())
+                .claim("scope", user.getRole().name())
+                .build();
+
+        JwsHeader jwsHeader = JwsHeader.with(MacAlgorithm.HS256).build();
+        String accessToken = jwtEncoder.encode(JwtEncoderParameters.from(jwsHeader, claims)).getTokenValue();
+
+        String rawRefreshToken = generateSecureToken();
+        RefreshToken refreshToken = new RefreshToken();
+        refreshToken.setId(UUID.randomUUID());
+        refreshToken.setUser(user);
+        refreshToken.setFamilyId(familyId);
+        refreshToken.setTokenHash(sha256Hex(rawRefreshToken));
+        refreshToken.setExpiresAt(now.plusSeconds(refreshTokenExpirationSeconds));
+        refreshTokenRepository.save(refreshToken);
+
+        LoginResponse loginResponse = new LoginResponse(
+                accessToken,
+                "Bearer",
+                jwtExpirationSeconds,
+                new LoginResponse.AuthenticatedUser(
+                        user.getId(),
+                        user.getName(),
+                        user.getEmail(),
+                        user.getRole().name()
+                )
+        );
+        return new IssuedSession(new AuthSessionResult(loginResponse, rawRefreshToken), refreshToken);
+    }
+
+    private record IssuedSession(AuthSessionResult session, RefreshToken refreshTokenEntity) {
+    }
+
+    private record PasswordUpdateOutcome(User user, Instant now, AuthMessageResponse message) {
     }
 
     static String sha256Hex(String raw) {

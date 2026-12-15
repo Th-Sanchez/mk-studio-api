@@ -6,6 +6,9 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e es
 
 ## [Unreleased]
 
+### Security
+- Autenticação migrada para cookies `HttpOnly` (`mk_access_token`, TTL padrão 15 min) + *refresh tokens* rotativos com detecção de reutilização por família (`V12__create_refresh_tokens.sql`, `POST /api/auth/refresh`, `POST /api/auth/logout` e `GET /api/auth/me`) e proteção CSRF *Double-Submit Cookie* (`mk_csrf_token` + header `X-XSRF-TOKEN`) mantendo compatibilidade com `Authorization: Bearer` (`PEL-21`).
+
 ### Added
 - Gestão financeira e controle de mensalidades (`PEL-11` Fase 2): migração Flyway `V11__create_student_payments.sql`, endpoints `/api/admin/payments` (resumo financeiro mensal em centavos com detecção de atraso, histórico por aluno, criação de cobranças, baixa com forma de pagamento, reabertura, cancelamento e exclusão) restritos a `ADMIN` e eventos de auditoria `PAYMENT_*`.
 - Agenda de sessões e controle de presença (`PEL-11` Fase 1): migração Flyway `V10__create_training_sessions.sql`, endpoints `/api/admin/sessions` (listagem por intervalo, criação com detecção de conflito de horário `409`, atualização, check-in de presença e histórico de frequência do aluno em `/students/{studentId}`), regras RBAC liberando leitura e check-in para `INSTRUCTOR` e eventos de auditoria `SESSION_*`.

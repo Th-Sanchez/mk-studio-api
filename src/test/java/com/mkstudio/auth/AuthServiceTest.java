@@ -38,6 +38,9 @@ class AuthServiceTest {
     private PasswordResetTokenRepository tokenRepository;
 
     @Mock
+    private RefreshTokenRepository refreshTokenRepository;
+
+    @Mock
     private JwtEncoder jwtEncoder;
 
     @Mock
@@ -52,10 +55,12 @@ class AuthServiceTest {
         authService = new AuthService(
                 userRepository,
                 tokenRepository,
+                refreshTokenRepository,
                 passwordEncoder,
                 jwtEncoder,
                 notifier,
-                3600L,
+                900L,
+                604800L,
                 30L,
                 "https://mkstudio.vercel.app/",
                 3,
@@ -97,6 +102,7 @@ class AuthServiceTest {
         assertThat(passwordEncoder.matches("NovaSenha456", user.getPasswordHash())).isTrue();
         verify(userRepository).save(user);
         verify(tokenRepository).markAllUnusedAsUsedByUserId(eq(userId), any(Instant.class));
+        verify(refreshTokenRepository).revokeAllActiveByUserId(eq(userId), any(Instant.class));
     }
 
     @Test
@@ -158,6 +164,7 @@ class AuthServiceTest {
         assertThat(user.getLockedUntil()).isNull();
         assertThat(validToken.getUsedAt()).isNotNull();
         verify(tokenRepository).markAllUnusedAsUsedByUserId(eq(userId), any(Instant.class));
+        verify(refreshTokenRepository).revokeAllActiveByUserId(eq(userId), any(Instant.class));
 
         // Token já utilizado deve ser rejeitado
         assertThatThrownBy(() -> authService.resetPassword(new ResetPasswordRequest(rawToken, "OutraSenha999")))
@@ -245,6 +252,77 @@ class AuthServiceTest {
         authService.requestPasswordReset(new ForgotPasswordRequest("inativo@mkstudio.local"));
         verify(tokenRepository, never()).save(any());
         verify(notifier, never()).sendResetLink(any(), any(), any(), anyLong());
+    }
+
+    @Test
+    void loginWithSessionPersistsHashedRefreshTokenAndRotatesOnRefresh() {
+        UUID userId = UUID.randomUUID();
+        User user = buildUser(userId, "admin@mkstudio.local", "SenhaCerta123");
+        when(userRepository.findByEmailIgnoreCase("admin@mkstudio.local")).thenReturn(Optional.of(user));
+
+        Jwt encodedJwt = Jwt.withTokenValue("jwt-access-1")
+                .header("alg", "HS256")
+                .subject(userId.toString())
+                .build();
+        when(jwtEncoder.encode(any())).thenReturn(encodedJwt);
+
+        AuthSessionResult loginResult = authService.loginWithSession(
+                new LoginRequest("admin@mkstudio.local", "SenhaCerta123")
+        );
+        assertThat(loginResult.response().accessToken()).isEqualTo("jwt-access-1");
+        assertThat(loginResult.refreshToken()).isNotBlank();
+
+        ArgumentCaptor<RefreshToken> savedCaptor = ArgumentCaptor.forClass(RefreshToken.class);
+        verify(refreshTokenRepository).save(savedCaptor.capture());
+        RefreshToken initialToken = savedCaptor.getValue();
+        assertThat(initialToken.getTokenHash()).isEqualTo(AuthService.sha256Hex(loginResult.refreshToken()));
+        assertThat(initialToken.getTokenHash()).isNotEqualTo(loginResult.refreshToken());
+
+        // Refresh rotaciona o token na mesma família
+        when(refreshTokenRepository.findByTokenHash(initialToken.getTokenHash()))
+                .thenReturn(Optional.of(initialToken));
+        AuthSessionResult rotated = authService.refreshSession(loginResult.refreshToken());
+        assertThat(rotated.refreshToken()).isNotEqualTo(loginResult.refreshToken());
+        assertThat(initialToken.getRevokedAt()).isNotNull();
+        assertThat(initialToken.getReplacedByTokenId()).isNotNull();
+
+        // Reutilização do token já revogado invalida toda a família
+        assertThatThrownBy(() -> authService.refreshSession(loginResult.refreshToken()))
+                .isInstanceOf(BadCredentialsException.class)
+                .hasMessageContaining("segurança");
+        verify(refreshTokenRepository).revokeAllActiveByFamilyId(eq(initialToken.getFamilyId()), any(Instant.class));
+    }
+
+    @Test
+    void logoutSessionRevokesActiveRefreshTokenAndRejectsExpiredRefresh() {
+        User user = buildUser(UUID.randomUUID(), "admin@mkstudio.local", "SenhaCerta123");
+        RefreshToken activeToken = new RefreshToken();
+        activeToken.setId(UUID.randomUUID());
+        activeToken.setUser(user);
+        activeToken.setFamilyId(UUID.randomUUID());
+        activeToken.setTokenHash(AuthService.sha256Hex("raw-refresh"));
+        activeToken.setExpiresAt(Instant.now().plusSeconds(3600));
+
+        when(refreshTokenRepository.findByTokenHash(activeToken.getTokenHash()))
+                .thenReturn(Optional.of(activeToken));
+
+        authService.logoutSession("raw-refresh");
+        assertThat(activeToken.getRevokedAt()).isNotNull();
+        verify(refreshTokenRepository).save(activeToken);
+
+        RefreshToken expiredToken = new RefreshToken();
+        expiredToken.setId(UUID.randomUUID());
+        expiredToken.setUser(user);
+        expiredToken.setFamilyId(UUID.randomUUID());
+        expiredToken.setTokenHash(AuthService.sha256Hex("expired-refresh"));
+        expiredToken.setExpiresAt(Instant.now().minusSeconds(30));
+
+        when(refreshTokenRepository.findByTokenHash(expiredToken.getTokenHash()))
+                .thenReturn(Optional.of(expiredToken));
+
+        assertThatThrownBy(() -> authService.refreshSession("expired-refresh"))
+                .isInstanceOf(BadCredentialsException.class)
+                .hasMessageContaining("expirada");
     }
 
     private User buildUser(UUID id, String email, String rawPassword) {

@@ -1,6 +1,7 @@
 package com.mkstudio.security;
 
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasItem;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -30,13 +31,17 @@ import com.mkstudio.billing.dto.MonthlyBillingSummaryResponse;
 import com.mkstudio.billing.dto.PaymentResponse;
 import com.mkstudio.auth.AccountLockedException;
 import com.mkstudio.auth.AuthController;
+import com.mkstudio.auth.AuthCookieService;
 import com.mkstudio.auth.AuthMessageResponse;
 import com.mkstudio.auth.AuthService;
+import com.mkstudio.auth.AuthSessionResult;
 import com.mkstudio.auth.LoginResponse;
+import com.mkstudio.auth.PasswordChangeSessionResult;
 import com.mkstudio.common.GlobalExceptionHandler;
 import com.mkstudio.config.SecurityConfig;
 import com.mkstudio.health.HealthController;
 import com.mkstudio.observability.RequestIdFilter;
+import jakarta.servlet.http.Cookie;
 import com.mkstudio.schedule.AdminTrainingSessionController;
 import com.mkstudio.schedule.TrainingSessionService;
 import com.mkstudio.schedule.TrainingSessionStatus;
@@ -68,8 +73,15 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.security.oauth2.jwt.JwtClaimsSet;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -85,7 +97,13 @@ import org.springframework.test.web.servlet.MockMvc;
         AdminTrainingSessionController.class,
         AdminBillingController.class
 })
-@Import({SecurityConfig.class, ClientIpResolver.class, GlobalExceptionHandler.class, RequestIdFilter.class})
+@Import({
+        SecurityConfig.class,
+        ClientIpResolver.class,
+        GlobalExceptionHandler.class,
+        RequestIdFilter.class,
+        AuthCookieService.class
+})
 @TestPropertySource(properties = {
         "app.rate-limit.login.max-requests=2",
         "app.rate-limit.login.window-minutes=5"
@@ -94,6 +112,9 @@ class SecurityWebMvcTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private JwtEncoder jwtEncoder;
 
     @MockitoBean
     private AuthService authService;
@@ -131,8 +152,8 @@ class SecurityWebMvcTest {
     }
 
     @Test
-    void publicLoginEndpointIsAccessibleWithoutAuth() throws Exception {
-        when(authService.login(any())).thenReturn(stubLoginResponse());
+    void publicLoginEndpointIsAccessibleWithoutAuthAndSetsSessionCookies() throws Exception {
+        when(authService.loginWithSession(any())).thenReturn(stubSessionResult());
 
         mockMvc.perform(post("/api/auth/login")
                         .with(req -> {
@@ -142,7 +163,15 @@ class SecurityWebMvcTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"admin@mkstudio.local\",\"password\":\"admin123\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.accessToken").value("fake-token"));
+                .andExpect(jsonPath("$.accessToken").value("fake-token"))
+                .andExpect(header().stringValues(HttpHeaders.SET_COOKIE,
+                        hasItem(containsString("mk_access_token=fake-token"))))
+                .andExpect(header().stringValues(HttpHeaders.SET_COOKIE,
+                        hasItem(containsString("mk_refresh_token=fake-refresh-token"))))
+                .andExpect(header().stringValues(HttpHeaders.SET_COOKIE,
+                        hasItem(containsString("mk_csrf_token="))))
+                .andExpect(header().stringValues(HttpHeaders.SET_COOKIE,
+                        hasItem(containsString("HttpOnly"))));
     }
 
     @Test
@@ -189,13 +218,15 @@ class SecurityWebMvcTest {
     }
 
     @Test
-    void corsPreflightAllowsConfiguredOriginWithoutCredentials() throws Exception {
+    void corsPreflightAllowsConfiguredOriginWithCredentialsAndCsrfHeader() throws Exception {
         mockMvc.perform(options("/api/auth/login")
                         .header("Origin", "http://localhost:5173")
-                        .header("Access-Control-Request-Method", "POST"))
+                        .header("Access-Control-Request-Method", "POST")
+                        .header("Access-Control-Request-Headers", "X-XSRF-TOKEN"))
                 .andExpect(status().isOk())
                 .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"))
-                .andExpect(header().doesNotExist("Access-Control-Allow-Credentials"));
+                .andExpect(header().string("Access-Control-Allow-Credentials", "true"))
+                .andExpect(header().string("Access-Control-Allow-Headers", containsString("X-XSRF-TOKEN")));
     }
 
     @Test
@@ -222,7 +253,7 @@ class SecurityWebMvcTest {
 
     @Test
     void rateLimitReturns429WithRetryAfterAndCorsHeaders() throws Exception {
-        when(authService.login(any())).thenReturn(stubLoginResponse());
+        when(authService.loginWithSession(any())).thenReturn(stubSessionResult());
 
         String body = "{\"email\":\"admin@mkstudio.local\",\"password\":\"admin123\"}";
         for (int i = 0; i < 2; i++) {
@@ -435,8 +466,11 @@ class SecurityWebMvcTest {
                         .content("{\"currentPassword\":\"admin123\",\"newPassword\":\"NovaSenha123\"}"))
                 .andExpect(status().isUnauthorized());
 
-        when(authService.changePassword(any(), any()))
-                .thenReturn(new AuthMessageResponse("Senha alterada com sucesso."));
+        when(authService.changePasswordWithSession(any(), any()))
+                .thenReturn(new PasswordChangeSessionResult(
+                        new AuthMessageResponse("Senha alterada com sucesso."),
+                        stubSessionResult()
+                ));
 
         mockMvc.perform(post("/api/auth/change-password")
                         .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))
@@ -540,7 +574,7 @@ class SecurityWebMvcTest {
 
     @Test
     void lockedAccountReturns423WithRetryAfterAndCorsHeaders() throws Exception {
-        when(authService.login(any()))
+        when(authService.loginWithSession(any()))
                 .thenThrow(new AccountLockedException("Conta temporariamente bloqueada.", 900L));
 
         mockMvc.perform(post("/api/auth/login")
@@ -793,11 +827,89 @@ class SecurityWebMvcTest {
                 .andExpect(status().isNoContent());
     }
 
+    @Test
+    void cookieAuthAndCsrfDoubleSubmitProtectionEnforcedOnMutatingRoutes() throws Exception {
+        String signedJwt = mintSignedJwt("ADMIN");
+        when(authService.getCurrentUser(any())).thenReturn(stubLoginResponse().user());
+        when(authService.refreshSession("valid-refresh")).thenReturn(stubSessionResult());
+        when(authService.refreshSession("revoked-refresh"))
+                .thenThrow(new BadCredentialsException("Sessão invalidada por segurança."));
+
+        // GET /api/auth/me aceita cookie HttpOnly mk_access_token e garante mk_csrf_token
+        mockMvc.perform(get("/api/auth/me")
+                        .cookie(new Cookie(AuthCookieService.ACCESS_TOKEN_COOKIE, signedJwt)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.email").value("admin@mkstudio.local"))
+                .andExpect(header().stringValues(HttpHeaders.SET_COOKIE,
+                        hasItem(containsString("mk_csrf_token="))));
+
+        // Mutação autenticada por cookie sem header X-XSRF-TOKEN é bloqueada com 403
+        mockMvc.perform(post("/api/auth/logout")
+                        .cookie(
+                                new Cookie(AuthCookieService.ACCESS_TOKEN_COOKIE, signedJwt),
+                                new Cookie(AuthCookieService.CSRF_TOKEN_COOKIE, "csrf-123")
+                        ))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.message").value(containsString("CSRF")));
+
+        // Refresh com token e CSRF válidos rotaciona os cookies
+        mockMvc.perform(post("/api/auth/refresh")
+                        .cookie(
+                                new Cookie(AuthCookieService.REFRESH_TOKEN_COOKIE, "valid-refresh"),
+                                new Cookie(AuthCookieService.CSRF_TOKEN_COOKIE, "csrf-123")
+                        )
+                        .header(AuthCookieService.CSRF_HEADER_NAME, "csrf-123"))
+                .andExpect(status().isOk())
+                .andExpect(header().stringValues(HttpHeaders.SET_COOKIE,
+                        hasItem(containsString("mk_refresh_token=fake-refresh-token"))));
+
+        // Refresh rejeitado limpa os cookies de sessão
+        mockMvc.perform(post("/api/auth/refresh")
+                        .cookie(
+                                new Cookie(AuthCookieService.REFRESH_TOKEN_COOKIE, "revoked-refresh"),
+                                new Cookie(AuthCookieService.CSRF_TOKEN_COOKIE, "csrf-123")
+                        )
+                        .header(AuthCookieService.CSRF_HEADER_NAME, "csrf-123"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().stringValues(HttpHeaders.SET_COOKIE,
+                        hasItem(containsString("Max-Age=0"))));
+
+        // Logout com CSRF válido revoga sessão e limpa todos os cookies
+        mockMvc.perform(post("/api/auth/logout")
+                        .cookie(
+                                new Cookie(AuthCookieService.REFRESH_TOKEN_COOKIE, "valid-refresh"),
+                                new Cookie(AuthCookieService.CSRF_TOKEN_COOKIE, "csrf-123")
+                        )
+                        .header(AuthCookieService.CSRF_HEADER_NAME, "csrf-123"))
+                .andExpect(status().isOk())
+                .andExpect(header().stringValues(HttpHeaders.SET_COOKIE,
+                        hasItem(containsString("Max-Age=0"))));
+    }
+
+    private String mintSignedJwt(String scope) {
+        Instant now = Instant.now();
+        JwtClaimsSet claims = JwtClaimsSet.builder()
+                .issuer("mk-studio-api")
+                .issuedAt(now)
+                .expiresAt(now.plusSeconds(300))
+                .subject(UUID.randomUUID().toString())
+                .claim("email", "admin@mkstudio.local")
+                .claim("name", "Admin")
+                .claim("scope", scope)
+                .build();
+        return jwtEncoder.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims))
+                .getTokenValue();
+    }
+
+    private static AuthSessionResult stubSessionResult() {
+        return new AuthSessionResult(stubLoginResponse(), "fake-refresh-token");
+    }
+
     private static LoginResponse stubLoginResponse() {
         return new LoginResponse(
                 "fake-token",
                 "Bearer",
-                86400,
+                900,
                 new LoginResponse.AuthenticatedUser(UUID.randomUUID(), "Admin", "admin@mkstudio.local", "ADMIN")
         );
     }

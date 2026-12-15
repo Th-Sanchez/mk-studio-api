@@ -3,6 +3,7 @@ package com.mkstudio.user;
 import com.mkstudio.audit.AuditActor;
 import com.mkstudio.auth.AuthService;
 import com.mkstudio.auth.PasswordResetTokenRepository;
+import com.mkstudio.auth.RefreshTokenRepository;
 import com.mkstudio.common.ConflictException;
 import com.mkstudio.common.NormalizationUtils;
 import com.mkstudio.common.ResourceNotFoundException;
@@ -22,15 +23,18 @@ public class AdminUserService {
 
     private final UserRepository userRepository;
     private final PasswordResetTokenRepository passwordResetTokenRepository;
+    private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordEncoder passwordEncoder;
 
     public AdminUserService(
             UserRepository userRepository,
             PasswordResetTokenRepository passwordResetTokenRepository,
+            RefreshTokenRepository refreshTokenRepository,
             PasswordEncoder passwordEncoder
     ) {
         this.userRepository = userRepository;
         this.passwordResetTokenRepository = passwordResetTokenRepository;
+        this.refreshTokenRepository = refreshTokenRepository;
         this.passwordEncoder = passwordEncoder;
     }
 
@@ -99,6 +103,7 @@ public class AdminUserService {
         }
 
         boolean wasActive = targetUser.isActive();
+        UserRole previousRole = targetUser.getRole();
         if (request.role() != null) {
             targetUser.setRole(request.role());
         }
@@ -109,6 +114,9 @@ public class AdminUserService {
         User saved = userRepository.save(targetUser);
         if (wasActive && !saved.isActive()) {
             passwordResetTokenRepository.markAllUnusedAsUsedByUserId(saved.getId(), Instant.now());
+            refreshTokenRepository.revokeAllActiveByUserId(saved.getId(), Instant.now());
+        } else if (previousRole != saved.getRole()) {
+            refreshTokenRepository.revokeAllActiveByUserId(saved.getId(), Instant.now());
         }
 
         return UserSummaryResponse.from(saved);

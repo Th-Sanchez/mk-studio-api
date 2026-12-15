@@ -2,6 +2,7 @@ package com.mkstudio;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -14,8 +15,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.jayway.jsonpath.JsonPath;
 import com.mkstudio.audit.AuditLogRepository;
+import com.mkstudio.auth.AuthCookieService;
 import com.mkstudio.auth.PasswordResetToken;
 import com.mkstudio.auth.PasswordResetTokenRepository;
+import jakarta.servlet.http.Cookie;
 import com.mkstudio.common.ConflictException;
 import com.mkstudio.student.Gender;
 import com.mkstudio.student.PrimaryGoal;
@@ -54,6 +57,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -114,7 +118,7 @@ class PostgresIntegrationTest {
                 "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank",
                 String.class
         );
-        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11");
+        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12");
 
         String token = loginAsAdmin("198.51.100.10");
         assertThat(token).isNotBlank();
@@ -1115,6 +1119,146 @@ class PostgresIntegrationTest {
         } finally {
             userRepository.deleteById(instructorId);
         }
+    }
+
+    @Test
+    void httpOnlyCookieRefreshRotationReuseDetectionAndCsrfFlow() throws Exception {
+        MvcResult loginResult = mockMvc.perform(post("/api/auth/login")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.90");
+                            return req;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"admin@mkstudio.local\",\"password\":\"admin123\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        List<String> loginCookies = loginResult.getResponse().getHeaders(HttpHeaders.SET_COOKIE);
+        String access1 = extractCookieValueFromSetCookie(loginCookies, AuthCookieService.ACCESS_TOKEN_COOKIE);
+        String refresh1 = extractCookieValueFromSetCookie(loginCookies, AuthCookieService.REFRESH_TOKEN_COOKIE);
+        String csrf1 = extractCookieValueFromSetCookie(loginCookies, AuthCookieService.CSRF_TOKEN_COOKIE);
+
+        assertThat(access1).isNotBlank();
+        assertThat(refresh1).isNotBlank();
+        assertThat(csrf1).isNotBlank();
+
+        // /api/auth/me e rotas /api/admin funcionam apenas com o cookie HttpOnly (sem header Authorization)
+        mockMvc.perform(get("/api/auth/me")
+                        .cookie(new Cookie(AuthCookieService.ACCESS_TOKEN_COOKIE, access1)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.email").value("admin@mkstudio.local"))
+                .andExpect(jsonPath("$.role").value("ADMIN"));
+
+        mockMvc.perform(get("/api/admin/students/summary")
+                        .cookie(new Cookie(AuthCookieService.ACCESS_TOKEN_COOKIE, access1)))
+                .andExpect(status().isOk());
+
+        // Requisição mutante com cookie sem header X-XSRF-TOKEN falha com 403 CSRF
+        mockMvc.perform(post("/api/auth/refresh")
+                        .cookie(
+                                new Cookie(AuthCookieService.REFRESH_TOKEN_COOKIE, refresh1),
+                                new Cookie(AuthCookieService.CSRF_TOKEN_COOKIE, csrf1)
+                        ))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.message").value(containsString("CSRF")));
+
+        // Refresh com CSRF válido emite novo par de cookies rotacionado
+        MvcResult refreshResult = mockMvc.perform(post("/api/auth/refresh")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.90");
+                            return req;
+                        })
+                        .cookie(
+                                new Cookie(AuthCookieService.REFRESH_TOKEN_COOKIE, refresh1),
+                                new Cookie(AuthCookieService.CSRF_TOKEN_COOKIE, csrf1)
+                        )
+                        .header(AuthCookieService.CSRF_HEADER_NAME, csrf1))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        List<String> refreshedCookies = refreshResult.getResponse().getHeaders(HttpHeaders.SET_COOKIE);
+        String refresh2 = extractCookieValueFromSetCookie(refreshedCookies, AuthCookieService.REFRESH_TOKEN_COOKIE);
+        String csrf2 = extractCookieValueFromSetCookie(refreshedCookies, AuthCookieService.CSRF_TOKEN_COOKIE);
+        assertThat(refresh2).isNotBlank().isNotEqualTo(refresh1);
+        assertThat(csrf2).isNotBlank();
+
+        // Reutilização do refresh1 já revogado retorna 401 e revoga toda a família (incluindo refresh2!)
+        mockMvc.perform(post("/api/auth/refresh")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.90");
+                            return req;
+                        })
+                        .cookie(
+                                new Cookie(AuthCookieService.REFRESH_TOKEN_COOKIE, refresh1),
+                                new Cookie(AuthCookieService.CSRF_TOKEN_COOKIE, csrf2)
+                        )
+                        .header(AuthCookieService.CSRF_HEADER_NAME, csrf2))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/auth/refresh")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.90");
+                            return req;
+                        })
+                        .cookie(
+                                new Cookie(AuthCookieService.REFRESH_TOKEN_COOKIE, refresh2),
+                                new Cookie(AuthCookieService.CSRF_TOKEN_COOKIE, csrf2)
+                        )
+                        .header(AuthCookieService.CSRF_HEADER_NAME, csrf2))
+                .andExpect(status().isUnauthorized());
+
+        // Novo login seguido de logout limpa cookies e revoga refresh token no banco
+        MvcResult secondLogin = mockMvc.perform(post("/api/auth/login")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.91");
+                            return req;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"admin@mkstudio.local\",\"password\":\"admin123\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        List<String> secondCookies = secondLogin.getResponse().getHeaders(HttpHeaders.SET_COOKIE);
+        String refresh3 = extractCookieValueFromSetCookie(secondCookies, AuthCookieService.REFRESH_TOKEN_COOKIE);
+        String csrf3 = extractCookieValueFromSetCookie(secondCookies, AuthCookieService.CSRF_TOKEN_COOKIE);
+
+        MvcResult logoutResult = mockMvc.perform(post("/api/auth/logout")
+                        .cookie(
+                                new Cookie(AuthCookieService.REFRESH_TOKEN_COOKIE, refresh3),
+                                new Cookie(AuthCookieService.CSRF_TOKEN_COOKIE, csrf3)
+                        )
+                        .header(AuthCookieService.CSRF_HEADER_NAME, csrf3))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        assertThat(logoutResult.getResponse().getHeaders(HttpHeaders.SET_COOKIE))
+                .anySatisfy(h -> assertThat(h).contains("mk_access_token=").contains("Max-Age=0"))
+                .anySatisfy(h -> assertThat(h).contains("mk_refresh_token=").contains("Max-Age=0"))
+                .anySatisfy(h -> assertThat(h).contains("mk_csrf_token=").contains("Max-Age=0"));
+
+        mockMvc.perform(post("/api/auth/refresh")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.91");
+                            return req;
+                        })
+                        .cookie(
+                                new Cookie(AuthCookieService.REFRESH_TOKEN_COOKIE, refresh3),
+                                new Cookie(AuthCookieService.CSRF_TOKEN_COOKIE, csrf3)
+                        )
+                        .header(AuthCookieService.CSRF_HEADER_NAME, csrf3))
+                .andExpect(status().isUnauthorized());
+    }
+
+    private static String extractCookieValueFromSetCookie(List<String> headers, String cookieName) {
+        String prefix = cookieName + "=";
+        return headers.stream()
+                .filter(h -> h.startsWith(prefix))
+                .findFirst()
+                .map(h -> {
+                    int end = h.indexOf(';');
+                    String raw = end >= 0 ? h.substring(prefix.length(), end) : h.substring(prefix.length());
+                    return raw.trim();
+                })
+                .orElse("");
     }
 
     private String loginAsAdmin(String remoteAddr) throws Exception {

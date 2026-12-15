@@ -18,7 +18,13 @@ services:
       - key: JWT_SECRET
         sync: false
       - key: JWT_EXPIRATION_SECONDS
-        value: "86400"
+        value: "900"
+      - key: REFRESH_TOKEN_EXPIRATION_SECONDS
+        value: "604800"
+      - key: APP_COOKIE_SECURE
+        value: "true"
+      - key: APP_COOKIE_SAME_SITE
+        value: "Lax"
       - key: APP_ADMIN_NAME
         value: Personal MK Studio
       - key: APP_ADMIN_EMAIL

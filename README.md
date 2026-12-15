@@ -80,3 +80,55 @@ Por padrão, o `RateLimitFilter` usa armazenamento em memória (`APP_RATE_LIMIT_
 - `APP_RATE_LIMIT_STORE=redis`
 - `APP_RATE_LIMIT_REDIS_URL=redis://...` (ou `rediss://...` com TLS, como Upstash ou Render Key Value)
 - `APP_RATE_LIMIT_REDIS_FALLBACK_TO_MEMORY=true` (padrão) mantém o serviço operante com fallback em memória caso o Redis sofra indisponibilidade momentânea.
+
+## Backups e Restauração (Supabase / PostgreSQL)
+
+O banco de produção (`mk-studio-gym`, PostgreSQL 17) opera na organização `peluci-devs` em plano **Supabase Free**. Nesse plano, **não há backups diários automáticos nem Point-in-Time Recovery (PITR)** gerenciados pelo Supabase (recursos disponíveis a partir do plano Pro; veja [Supabase Database Backups](https://supabase.com/docs/guides/platform/backups)).
+
+### Rotina manual recomendada (pg_dump)
+
+Execute periodicamente (e sempre antes de migrações sensíveis ou manutenções críticas) um dump lógico em formato customizado (`-Fc`) usando PostgreSQL 17 (`pg_dump`), apontando para a conexão direta ou *Session Pooler* (`sslmode=require`) do Supabase:
+
+```bash
+pg_dump \
+  --format=custom \
+  --no-owner \
+  --no-privileges \
+  --file="mkstudio-backup-$(date +%Y%m%d-%H%M).dump" \
+  "postgresql://postgres.<PROJECT_REF>:<DB_PASSWORD>@<SUPABASE_HOST>:5432/postgres?sslmode=require"
+```
+
+- Armazene o arquivo `.dump` em repositório seguro e criptografado fora do provedor (off-site). Nunca versione dumps no Git.
+- Guarde também em cofre seguro (separado do arquivo `.dump`) a chave `APP_MEDICAL_HISTORY_ENCRYPTION_KEY` (e `APP_MEDICAL_HISTORY_ENCRYPTION_PREVIOUS_KEY`, caso esteja em rotação): sem essa chave, os registros criptografados em `student_anamneses.medical_history` não podem ser decifrados após uma restauração.
+
+### Teste documentado de restauração (Postgres 17 local / Docker)
+
+Valide periodicamente que o `.dump` é íntegro restaurando em uma instância isolada de PostgreSQL 17:
+
+```bash
+# 1. Subir instância temporária isolada de Postgres 17
+docker run -d --name mkstudio-restore-test -e POSTGRES_PASSWORD=postgres -p 5439:5432 postgres:17-alpine
+
+# 2. Restaurar o dump lógico
+pg_restore \
+  --no-owner \
+  --no-privileges \
+  --clean \
+  --if-exists \
+  --dbname="postgresql://postgres:postgres@localhost:5439/postgres" \
+  mkstudio-backup-YYYYMMDD-HHMM.dump
+
+# 3. Validar schema Flyway e contagem de registros críticos
+psql "postgresql://postgres:postgres@localhost:5439/postgres" -c \
+  "SELECT version, success FROM flyway_schema_history ORDER BY installed_rank;"
+psql "postgresql://postgres:postgres@localhost:5439/postgres" -c \
+  "SELECT 'users' AS tbl, COUNT(*) FROM users
+   UNION ALL SELECT 'students', COUNT(*) FROM students
+   UNION ALL SELECT 'student_anamneses', COUNT(*) FROM student_anamneses
+   UNION ALL SELECT 'training_sessions', COUNT(*) FROM training_sessions
+   UNION ALL SELECT 'student_payments', COUNT(*) FROM student_payments
+   UNION ALL SELECT 'audit_logs', COUNT(*) FROM audit_logs;"
+
+# 4. Encerrar e remover container temporário
+docker rm -f mkstudio-restore-test
+```

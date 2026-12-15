@@ -29,7 +29,11 @@ app:
     allowed-origins: ${APP_CORS_ALLOWED_ORIGINS:http://localhost:5173}
   security:
     jwt-secret: ${JWT_SECRET:dev-only-change-this-secret-key-with-at-least-32-characters-123456}
-    jwt-expiration-seconds: ${JWT_EXPIRATION_SECONDS:86400}
+    jwt-expiration-seconds: ${JWT_EXPIRATION_SECONDS:900}
+    refresh-token-expiration-seconds: ${REFRESH_TOKEN_EXPIRATION_SECONDS:604800}
+    cookie:
+      secure: ${APP_COOKIE_SECURE:false}
+      same-site: ${APP_COOKIE_SAME_SITE:Lax}
     password-reset-expiration-minutes: ${APP_PASSWORD_RESET_EXPIRATION_MINUTES:30}
     # So confie no X-Forwarded-For atras de um proxy que sanitiza o cabecalho (ligado no perfil prod)
     trust-forwarded-for: ${APP_TRUST_FORWARDED_FOR:false}
@@ -60,6 +64,9 @@ app:
     registration:
       max-requests: ${APP_RATE_LIMIT_REGISTRATION_MAX:5}
       window-minutes: ${APP_RATE_LIMIT_REGISTRATION_WINDOW_MINUTES:10}
+    refresh:
+      max-requests: ${APP_RATE_LIMIT_REFRESH_MAX:30}
+      window-minutes: ${APP_RATE_LIMIT_REFRESH_WINDOW_MINUTES:5}
   frontend:
     base-url: ${APP_FRONTEND_URL:http://localhost:5173}
   mail:

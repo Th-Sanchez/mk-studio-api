@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.mkstudio.auth.PasswordResetTokenRepository;
+import com.mkstudio.auth.RefreshTokenRepository;
 import com.mkstudio.common.ConflictException;
 import com.mkstudio.common.ResourceNotFoundException;
 import com.mkstudio.user.dto.CreateUserRequest;
@@ -37,13 +38,21 @@ class AdminUserServiceTest {
     @Mock
     private PasswordResetTokenRepository passwordResetTokenRepository;
 
+    @Mock
+    private RefreshTokenRepository refreshTokenRepository;
+
     private PasswordEncoder passwordEncoder;
     private AdminUserService adminUserService;
 
     @BeforeEach
     void setUp() {
         passwordEncoder = new BCryptPasswordEncoder();
-        adminUserService = new AdminUserService(userRepository, passwordResetTokenRepository, passwordEncoder);
+        adminUserService = new AdminUserService(
+                userRepository,
+                passwordResetTokenRepository,
+                refreshTokenRepository,
+                passwordEncoder
+        );
     }
 
     @Test
@@ -166,6 +175,7 @@ class AdminUserServiceTest {
 
         assertThat(updated.active()).isFalse();
         verify(passwordResetTokenRepository).markAllUnusedAsUsedByUserId(eq(instructorId), any(Instant.class));
+        verify(refreshTokenRepository).revokeAllActiveByUserId(eq(instructorId), any(Instant.class));
     }
 
     private static User buildUser(UUID id, String name, String email, UserRole role, boolean active) {

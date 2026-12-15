@@ -1,7 +1,10 @@
 package com.mkstudio.config;
 
+import com.mkstudio.auth.AuthCookieService;
 import com.mkstudio.observability.RequestIdFilter;
 import com.mkstudio.security.ClientIpResolver;
+import com.mkstudio.security.CookieOrHeaderBearerTokenResolver;
+import com.mkstudio.security.CsrfProtectionFilter;
 import com.mkstudio.security.InMemoryRateLimitStore;
 import com.mkstudio.security.RateLimitFilter;
 import com.mkstudio.security.RateLimitStore;
@@ -30,6 +33,7 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
+import org.springframework.security.oauth2.server.resource.web.BearerTokenResolver;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
 import org.springframework.security.web.header.writers.StaticHeadersWriter;
@@ -75,6 +79,12 @@ public class SecurityConfig {
     @Value("${app.rate-limit.registration.window-minutes:10}")
     private long registrationWindowMinutes;
 
+    @Value("${app.rate-limit.refresh.max-requests:30}")
+    private int refreshMaxRequests;
+
+    @Value("${app.rate-limit.refresh.window-minutes:5}")
+    private long refreshWindowMinutes;
+
     private final ClientIpResolver clientIpResolver;
     private final RateLimitStore rateLimitStore;
 
@@ -118,6 +128,8 @@ public class SecurityConfig {
                         .requestMatchers(
                                 HttpMethod.POST,
                                 "/api/auth/login",
+                                "/api/auth/refresh",
+                                "/api/auth/logout",
                                 "/api/auth/forgot-password",
                                 "/api/auth/reset-password"
                         ).permitAll()
@@ -139,9 +151,17 @@ public class SecurityConfig {
                         .requestMatchers("/api/admin/**").hasAuthority("SCOPE_ADMIN")
                         .anyRequest().authenticated()
                 )
-                .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()))
+                .oauth2ResourceServer(oauth2 -> oauth2
+                        .bearerTokenResolver(bearerTokenResolver())
+                        .jwt(Customizer.withDefaults()))
+                .addFilterAfter(new CsrfProtectionFilter(), CorsFilter.class)
                 .addFilterAfter(rateLimitFilter(), CorsFilter.class)
                 .build();
+    }
+
+    @Bean
+    public BearerTokenResolver bearerTokenResolver() {
+        return new CookieOrHeaderBearerTokenResolver();
     }
 
     private RateLimitFilter rateLimitFilter() {
@@ -154,7 +174,9 @@ public class SecurityConfig {
                         new RateLimitFilter.Rule("reset-password", "POST", "/api/auth/reset-password",
                                 resetPasswordMaxRequests, Duration.ofMinutes(resetPasswordWindowMinutes)),
                         new RateLimitFilter.Rule("registration", "POST", "/api/public/registrations",
-                                registrationMaxRequests, Duration.ofMinutes(registrationWindowMinutes))
+                                registrationMaxRequests, Duration.ofMinutes(registrationWindowMinutes)),
+                        new RateLimitFilter.Rule("refresh", "POST", "/api/auth/refresh",
+                                refreshMaxRequests, Duration.ofMinutes(refreshWindowMinutes))
                 ),
                 clientIpResolver,
                 Clock.systemUTC(),
@@ -184,10 +206,16 @@ public class SecurityConfig {
         CorsConfiguration configuration = new CorsConfiguration();
         configuration.setAllowedOrigins(origins);
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", RequestIdFilter.HEADER));
+        configuration.setAllowedHeaders(List.of(
+                "Authorization",
+                "Content-Type",
+                "Accept",
+                RequestIdFilter.HEADER,
+                AuthCookieService.CSRF_HEADER_NAME
+        ));
         configuration.setExposedHeaders(List.of("Retry-After", "Content-Disposition", RequestIdFilter.HEADER));
-        // Autenticação via header Authorization (Bearer), sem cookies: credenciais CORS não são necessárias.
-        configuration.setAllowCredentials(false);
+        // Necessário para envio de cookies HttpOnly e header CSRF X-XSRF-TOKEN em chamadas cross-origin dev/compatibilidade.
+        configuration.setAllowCredentials(true);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", configuration);
