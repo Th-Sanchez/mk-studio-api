@@ -2,6 +2,8 @@ package com.mkstudio.billing;
 
 import com.mkstudio.audit.AuditActor;
 import com.mkstudio.billing.dto.CreatePaymentRequest;
+import com.mkstudio.billing.dto.GenerateMonthlyBillingRequest;
+import com.mkstudio.billing.dto.GenerateMonthlyBillingResponse;
 import com.mkstudio.billing.dto.MarkPaymentPaidRequest;
 import com.mkstudio.billing.dto.MonthlyBillingSummaryResponse;
 import com.mkstudio.billing.dto.PaymentResponse;
@@ -9,13 +11,18 @@ import com.mkstudio.common.NormalizationUtils;
 import com.mkstudio.common.ResourceNotFoundException;
 import com.mkstudio.student.Student;
 import com.mkstudio.student.StudentRepository;
+import com.mkstudio.student.StudentStatus;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.format.DateTimeParseException;
+import java.time.format.TextStyle;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -142,6 +149,106 @@ public class BillingService {
     }
 
     @Transactional
+    public GenerateMonthlyBillingResponse generateMonthly(
+            GenerateMonthlyBillingRequest request,
+            AuditActor actor
+    ) {
+        String effectiveMonth = normalizeReferenceMonth(request != null ? request.referenceMonth() : null);
+        boolean dryRun = request != null && Boolean.TRUE.equals(request.dryRun());
+        YearMonth ym = YearMonth.parse(effectiveMonth);
+        String monthLabel = formatMonthPtBr(ym);
+
+        List<Student> activeStudents = studentRepository.findAllByStatusOrderByFullNameAsc(StudentStatus.ACTIVE);
+        Set<UUID> billedStudentIds = new HashSet<>(
+                paymentRepository.findBilledStudentIdsByReferenceMonth(effectiveMonth)
+        );
+
+        int alreadyBilledCount = 0;
+        int missingPlanCount = 0;
+        long totalAmountCents = 0L;
+        List<Student> eligibleStudents = new ArrayList<>();
+        List<GenerateMonthlyBillingResponse.CandidateItem> candidates = new ArrayList<>();
+
+        for (Student student : activeStudents) {
+            if (billedStudentIds.contains(student.getId())) {
+                alreadyBilledCount++;
+                continue;
+            }
+            if (student.getMonthlyFeeCents() == null || student.getBillingDueDay() == null) {
+                missingPlanCount++;
+                continue;
+            }
+            String planName = NormalizationUtils.trimToNull(student.getPlanName());
+            if (planName == null) {
+                planName = "Plano Mensal";
+            }
+            int dueDay = Math.min(student.getBillingDueDay(), ym.lengthOfMonth());
+            LocalDate dueDate = ym.atDay(dueDay);
+            int amountCents = student.getMonthlyFeeCents();
+
+            eligibleStudents.add(student);
+            candidates.add(new GenerateMonthlyBillingResponse.CandidateItem(
+                    student.getId(),
+                    student.getFullName(),
+                    planName,
+                    amountCents,
+                    dueDate
+            ));
+            totalAmountCents += amountCents;
+        }
+
+        if (dryRun || candidates.isEmpty()) {
+            return new GenerateMonthlyBillingResponse(
+                    effectiveMonth,
+                    dryRun,
+                    candidates.size(),
+                    0,
+                    alreadyBilledCount,
+                    missingPlanCount,
+                    totalAmountCents,
+                    candidates,
+                    List.of()
+            );
+        }
+
+        UUID creatorId = actor != null ? actor.userId() : null;
+        String creatorName = actor != null ? resolveActorDisplayName(actor) : null;
+        List<StudentPayment> toSave = new ArrayList<>(candidates.size());
+
+        for (int i = 0; i < candidates.size(); i++) {
+            GenerateMonthlyBillingResponse.CandidateItem candidate = candidates.get(i);
+            Student student = eligibleStudents.get(i);
+            StudentPayment payment = new StudentPayment();
+            payment.setStudent(student);
+            payment.setDescription(candidate.planName() + " — " + monthLabel);
+            payment.setReferenceMonth(effectiveMonth);
+            payment.setAmountCents(candidate.amountCents());
+            payment.setDueDate(candidate.dueDate());
+            payment.setStatus(PaymentStatus.PENDING);
+            payment.setCreatedByUserId(creatorId);
+            payment.setCreatedByName(creatorName);
+            toSave.add(payment);
+        }
+
+        LocalDate today = LocalDate.now(clock);
+        List<PaymentResponse> saved = paymentRepository.saveAll(toSave).stream()
+                .map(p -> PaymentResponse.from(p, today))
+                .toList();
+
+        return new GenerateMonthlyBillingResponse(
+                effectiveMonth,
+                false,
+                candidates.size(),
+                saved.size(),
+                alreadyBilledCount,
+                missingPlanCount,
+                totalAmountCents,
+                candidates,
+                saved
+        );
+    }
+
+    @Transactional
     public PaymentResponse markPaid(UUID paymentId, MarkPaymentPaidRequest request) {
         StudentPayment payment = paymentRepository.findWithStudentById(paymentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Cobrança não encontrada."));
@@ -197,6 +304,12 @@ public class BillingService {
         } catch (DateTimeParseException ex) {
             throw new IllegalArgumentException("Mês de referência inválido (use AAAA-MM).");
         }
+    }
+
+    private static String formatMonthPtBr(YearMonth ym) {
+        String name = ym.getMonth().getDisplayName(TextStyle.FULL, Locale.forLanguageTag("pt-BR"));
+        String capitalized = name.substring(0, 1).toUpperCase(Locale.forLanguageTag("pt-BR")) + name.substring(1);
+        return capitalized + "/" + ym.getYear();
     }
 
     private static boolean matchesFilter(PaymentResponse item, String statusFilter) {

@@ -17,6 +17,8 @@ public interface StudentRepository extends JpaRepository<Student, UUID> {
 
     long countByStatus(StudentStatus status);
 
+    List<Student> findAllByStatusOrderByFullNameAsc(StudentStatus status);
+
     long countByStatusAndInactivatedAtLessThanEqual(StudentStatus status, Instant cutoff);
 
     List<Student> findByStatusAndInactivatedAtLessThanEqualOrderByInactivatedAtAsc(

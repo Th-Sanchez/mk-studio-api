@@ -14,6 +14,7 @@ import com.mkstudio.student.dto.StudentListItemResponse;
 import com.mkstudio.student.dto.StudentPdfResult;
 import com.mkstudio.student.dto.StudentSummaryCountsResponse;
 import com.mkstudio.student.dto.UpdateAssessmentRequest;
+import com.mkstudio.student.dto.UpdateStudentBillingPlanRequest;
 import com.mkstudio.student.dto.UpdateStudentRequest;
 import com.mkstudio.student.dto.UpdateStudentStatusRequest;
 import jakarta.servlet.http.HttpServletRequest;
@@ -208,6 +209,27 @@ public class AdminStudentController {
                 null,
                 actor(authentication, httpRequest),
                 "status=" + request.status()
+        );
+        return updated;
+    }
+
+    @PatchMapping("/{id}/billing-plan")
+    public StudentDetailResponse updateBillingPlan(
+            @PathVariable UUID id,
+            @Valid @RequestBody UpdateStudentBillingPlanRequest request,
+            Authentication authentication,
+            HttpServletRequest httpRequest
+    ) {
+        StudentDetailResponse updated = studentService.updateBillingPlan(id, request);
+        String details = updated.monthlyFeeCents() != null
+                ? "billingPlan=" + updated.planName() + ":" + updated.monthlyFeeCents() + ":day=" + updated.billingDueDay()
+                : "billingPlan=cleared";
+        auditLogService.record(
+                AuditAction.STUDENT_UPDATED,
+                id,
+                null,
+                actor(authentication, httpRequest),
+                details
         );
         return updated;
     }

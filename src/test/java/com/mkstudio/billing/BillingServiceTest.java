@@ -3,16 +3,21 @@ package com.mkstudio.billing;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.mkstudio.audit.AuditActor;
 import com.mkstudio.billing.dto.CreatePaymentRequest;
+import com.mkstudio.billing.dto.GenerateMonthlyBillingRequest;
+import com.mkstudio.billing.dto.GenerateMonthlyBillingResponse;
 import com.mkstudio.billing.dto.MarkPaymentPaidRequest;
 import com.mkstudio.billing.dto.MonthlyBillingSummaryResponse;
 import com.mkstudio.billing.dto.PaymentResponse;
 import com.mkstudio.common.ResourceNotFoundException;
 import com.mkstudio.student.Student;
 import com.mkstudio.student.StudentRepository;
+import com.mkstudio.student.StudentStatus;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -129,6 +134,71 @@ class BillingServiceTest {
         when(studentRepository.existsById(missingId)).thenReturn(false);
         assertThatThrownBy(() -> billingService.listStudentPayments(missingId))
                 .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void generateMonthlySupportsDryRunPreviewAndIdempotentCreation() {
+        Student eligible = buildStudent(UUID.randomUUID(), "Maria Silva");
+        eligible.setStatus(StudentStatus.ACTIVE);
+        eligible.setPlanName("Plano 3x");
+        eligible.setMonthlyFeeCents(35000);
+        eligible.setBillingDueDay((short) 10);
+
+        Student alreadyBilled = buildStudent(UUID.randomUUID(), "João Santos");
+        alreadyBilled.setStatus(StudentStatus.ACTIVE);
+        alreadyBilled.setPlanName("Plano 2x");
+        alreadyBilled.setMonthlyFeeCents(28000);
+        alreadyBilled.setBillingDueDay((short) 5);
+
+        Student missingPlan = buildStudent(UUID.randomUUID(), "Carla Dias");
+        missingPlan.setStatus(StudentStatus.ACTIVE);
+
+        when(studentRepository.findAllByStatusOrderByFullNameAsc(StudentStatus.ACTIVE))
+                .thenReturn(List.of(eligible, alreadyBilled, missingPlan));
+        when(paymentRepository.findBilledStudentIdsByReferenceMonth("2026-12"))
+                .thenReturn(List.of(alreadyBilled.getId()));
+
+        AuditActor actor = new AuditActor(UUID.randomUUID(), "admin@mkstudio.local", "Personal MK", null, null);
+
+        GenerateMonthlyBillingResponse preview = billingService.generateMonthly(
+                new GenerateMonthlyBillingRequest("2026-12", true),
+                actor
+        );
+        assertThat(preview.dryRun()).isTrue();
+        assertThat(preview.eligibleCount()).isEqualTo(1);
+        assertThat(preview.generatedCount()).isZero();
+        assertThat(preview.alreadyBilledCount()).isEqualTo(1);
+        assertThat(preview.missingPlanCount()).isEqualTo(1);
+        assertThat(preview.totalAmountCents()).isEqualTo(35000);
+        assertThat(preview.candidates().get(0).dueDate()).isEqualTo(LocalDate.of(2026, 12, 10));
+        verify(paymentRepository, never()).saveAll(any());
+
+        when(paymentRepository.saveAll(any())).thenAnswer(inv -> {
+            List<StudentPayment> list = inv.getArgument(0);
+            for (StudentPayment p : list) {
+                p.setId(UUID.randomUUID());
+            }
+            return list;
+        });
+
+        GenerateMonthlyBillingResponse generated = billingService.generateMonthly(
+                new GenerateMonthlyBillingRequest("2026-12", false),
+                actor
+        );
+        assertThat(generated.dryRun()).isFalse();
+        assertThat(generated.generatedCount()).isEqualTo(1);
+        assertThat(generated.generatedPayments().get(0).description()).isEqualTo("Plano 3x — Dezembro/2026");
+
+        // Second run with both students billed is a no-op
+        when(paymentRepository.findBilledStudentIdsByReferenceMonth("2026-12"))
+                .thenReturn(List.of(alreadyBilled.getId(), eligible.getId()));
+        GenerateMonthlyBillingResponse secondRun = billingService.generateMonthly(
+                new GenerateMonthlyBillingRequest("2026-12", false),
+                actor
+        );
+        assertThat(secondRun.eligibleCount()).isZero();
+        assertThat(secondRun.generatedCount()).isZero();
+        assertThat(secondRun.alreadyBilledCount()).isEqualTo(2);
     }
 
     private static Student buildStudent(UUID id, String fullName) {

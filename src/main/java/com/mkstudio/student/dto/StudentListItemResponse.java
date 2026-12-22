@@ -19,6 +19,9 @@ public record StudentListItemResponse(
         int healthAlertsCount,
         List<String> healthAlerts,
         StudentStatus status,
-        Instant createdAt
+        Instant createdAt,
+        String planName,
+        Integer monthlyFeeCents,
+        Integer billingDueDay
 ) {
 }

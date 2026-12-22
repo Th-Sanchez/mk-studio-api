@@ -17,6 +17,7 @@ import com.mkstudio.student.dto.StudentPdfResult;
 import com.mkstudio.student.dto.StudentSummaryCountsResponse;
 import com.mkstudio.student.dto.TrainingNoteResponse;
 import com.mkstudio.student.dto.UpdateAssessmentRequest;
+import com.mkstudio.student.dto.UpdateStudentBillingPlanRequest;
 import com.mkstudio.student.dto.UpdateStudentRequest;
 import java.time.Instant;
 import java.util.List;
@@ -261,7 +262,10 @@ public class StudentService {
                             : anamnesis.getHealthAlertsCount().intValue(),
                     alerts,
                     student.getStatus(),
-                    student.getCreatedAt()
+                    student.getCreatedAt(),
+                    student.getPlanName(),
+                    student.getMonthlyFeeCents(),
+                    student.getBillingDueDay() == null ? null : student.getBillingDueDay().intValue()
             );
         });
 
@@ -503,6 +507,35 @@ public class StudentService {
         return getDetail(studentId);
     }
 
+    @Transactional
+    public StudentDetailResponse updateBillingPlan(UUID studentId, UpdateStudentBillingPlanRequest request) {
+        Student student = findStudentOrThrow(studentId);
+        String trimmedPlanName = NormalizationUtils.trimToNull(request.planName());
+        Integer feeCents = request.monthlyFeeCents();
+        Integer dueDay = request.billingDueDay();
+
+        if (trimmedPlanName == null && feeCents == null && dueDay == null) {
+            student.setPlanName(null);
+            student.setMonthlyFeeCents(null);
+            student.setBillingDueDay(null);
+        } else {
+            if (feeCents == null || dueDay == null) {
+                throw new IllegalArgumentException(
+                        "Informe o valor mensal e o dia de vencimento (1 a 28) para configurar o plano."
+                );
+            }
+            student.setPlanName(trimmedPlanName != null ? trimmedPlanName : "Plano Mensal");
+            student.setMonthlyFeeCents(feeCents);
+            student.setBillingDueDay(dueDay.shortValue());
+        }
+
+        Student saved = studentRepository.save(student);
+        StudentAnamnesis anamnesis = anamnesisRepository
+                .findFirstByStudentIdOrderByCreatedAtDesc(studentId)
+                .orElse(null);
+        return toDetailResponse(saved, anamnesis);
+    }
+
     private static void applyStatus(Student student, StudentStatus nextStatus) {
         if (nextStatus == StudentStatus.INACTIVE) {
             if (student.getInactivatedAt() == null) {
@@ -571,7 +604,10 @@ public class StudentService {
                 student.getStatus(),
                 student.getCreatedAt(),
                 student.getUpdatedAt(),
-                anamnesisDto
+                anamnesisDto,
+                student.getPlanName(),
+                student.getMonthlyFeeCents(),
+                student.getBillingDueDay() == null ? null : student.getBillingDueDay().intValue()
         );
     }
 

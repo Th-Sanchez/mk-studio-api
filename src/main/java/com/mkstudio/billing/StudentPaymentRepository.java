@@ -5,6 +5,8 @@ import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface StudentPaymentRepository extends JpaRepository<StudentPayment, UUID> {
 
@@ -16,4 +18,12 @@ public interface StudentPaymentRepository extends JpaRepository<StudentPayment, 
 
     @EntityGraph(attributePaths = "student")
     Optional<StudentPayment> findWithStudentById(UUID id);
+
+    @Query("""
+            SELECT DISTINCT p.student.id
+            FROM StudentPayment p
+            WHERE p.referenceMonth = :referenceMonth
+              AND p.status <> com.mkstudio.billing.PaymentStatus.CANCELED
+            """)
+    List<UUID> findBilledStudentIdsByReferenceMonth(@Param("referenceMonth") String referenceMonth);
 }

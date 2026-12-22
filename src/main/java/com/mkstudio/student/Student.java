@@ -73,6 +73,15 @@ public class Student {
     @Column(name = "inactivated_at")
     private Instant inactivatedAt;
 
+    @Column(name = "plan_name", length = 120)
+    private String planName;
+
+    @Column(name = "monthly_fee_cents")
+    private Integer monthlyFeeCents;
+
+    @Column(name = "billing_due_day")
+    private Short billingDueDay;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -243,6 +252,30 @@ public class Student {
 
     public void setInactivatedAt(Instant inactivatedAt) {
         this.inactivatedAt = inactivatedAt;
+    }
+
+    public String getPlanName() {
+        return planName;
+    }
+
+    public void setPlanName(String planName) {
+        this.planName = planName;
+    }
+
+    public Integer getMonthlyFeeCents() {
+        return monthlyFeeCents;
+    }
+
+    public void setMonthlyFeeCents(Integer monthlyFeeCents) {
+        this.monthlyFeeCents = monthlyFeeCents;
+    }
+
+    public Short getBillingDueDay() {
+        return billingDueDay;
+    }
+
+    public void setBillingDueDay(Short billingDueDay) {
+        this.billingDueDay = billingDueDay;
     }
 
     public Instant getCreatedAt() {

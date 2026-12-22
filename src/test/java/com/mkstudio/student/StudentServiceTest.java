@@ -22,6 +22,7 @@ import com.mkstudio.student.dto.StudentListItemResponse;
 import com.mkstudio.student.dto.StudentPdfResult;
 import com.mkstudio.student.dto.StudentSummaryCountsResponse;
 import com.mkstudio.student.dto.UpdateAssessmentRequest;
+import com.mkstudio.student.dto.UpdateStudentBillingPlanRequest;
 import com.mkstudio.student.dto.UpdateStudentRequest;
 import com.mkstudio.student.model.MedicalHistory;
 import com.mkstudio.student.model.PhysicalActivityHistory;
@@ -807,5 +808,37 @@ class StudentServiceTest {
         anamnesis.setSignatureImage("data:image/png;base64,abc");
         anamnesis.setSignedAt(Instant.now());
         return anamnesis;
+    }
+
+    @Test
+    void updateBillingPlanSavesValidatesAndClearsPlan() {
+        UUID studentId = UUID.randomUUID();
+        Student student = buildStudentEntity(studentId, "Maria Silva", "11987654321");
+        when(studentRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(studentRepository.save(student)).thenReturn(student);
+        when(anamnesisRepository.findFirstByStudentIdOrderByCreatedAtDesc(studentId))
+                .thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> studentService.updateBillingPlan(
+                studentId,
+                new UpdateStudentBillingPlanRequest("Plano 3x", 35000, null)
+        )).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("vencimento");
+
+        StudentDetailResponse saved = studentService.updateBillingPlan(
+                studentId,
+                new UpdateStudentBillingPlanRequest("  ", 35000, 10)
+        );
+        assertThat(saved.planName()).isEqualTo("Plano Mensal");
+        assertThat(saved.monthlyFeeCents()).isEqualTo(35000);
+        assertThat(saved.billingDueDay()).isEqualTo(10);
+
+        StudentDetailResponse cleared = studentService.updateBillingPlan(
+                studentId,
+                new UpdateStudentBillingPlanRequest(null, null, null)
+        );
+        assertThat(cleared.planName()).isNull();
+        assertThat(cleared.monthlyFeeCents()).isNull();
+        assertThat(cleared.billingDueDay()).isNull();
     }
 }

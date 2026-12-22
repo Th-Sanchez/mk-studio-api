@@ -4,6 +4,8 @@ import com.mkstudio.audit.AuditAction;
 import com.mkstudio.audit.AuditActor;
 import com.mkstudio.audit.AuditLogService;
 import com.mkstudio.billing.dto.CreatePaymentRequest;
+import com.mkstudio.billing.dto.GenerateMonthlyBillingRequest;
+import com.mkstudio.billing.dto.GenerateMonthlyBillingResponse;
 import com.mkstudio.billing.dto.MarkPaymentPaidRequest;
 import com.mkstudio.billing.dto.MonthlyBillingSummaryResponse;
 import com.mkstudio.billing.dto.PaymentResponse;
@@ -74,6 +76,33 @@ public class AdminBillingController {
                 "paymentId=" + created.id() + "; amountCents=" + created.amountCents()
         );
         return created;
+    }
+
+    @PostMapping("/generate-monthly")
+    public GenerateMonthlyBillingResponse generateMonthly(
+            @RequestBody(required = false) GenerateMonthlyBillingRequest request,
+            Authentication authentication,
+            HttpServletRequest httpRequest
+    ) {
+        AuditActor actor = actor(authentication, httpRequest);
+        GenerateMonthlyBillingResponse response = billingService.generateMonthly(
+                request != null ? request : new GenerateMonthlyBillingRequest(null, false),
+                actor
+        );
+        if (!response.dryRun() && !response.generatedPayments().isEmpty()) {
+            for (PaymentResponse payment : response.generatedPayments()) {
+                auditLogService.record(
+                        AuditAction.PAYMENT_CREATED,
+                        payment.studentId(),
+                        null,
+                        actor,
+                        "paymentId=" + payment.id()
+                                + "; amountCents=" + payment.amountCents()
+                                + "; batchMonth=" + response.referenceMonth()
+                );
+            }
+        }
+        return response;
     }
 
     @PatchMapping("/{paymentId}/pay")

@@ -438,7 +438,10 @@ class SecurityWebMvcTest {
                         null,
                         Instant.now(),
                         Instant.now()
-                )
+                ),
+                null,
+                null,
+                null
         );
 
         when(studentService.createReassessment(eq(studentId), any())).thenReturn(createdResponse);
@@ -814,6 +817,18 @@ class SecurityWebMvcTest {
 
         mockMvc.perform(get("/api/admin/payments/students/{studentId}", studentId)
                         .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/admin/payments/generate-monthly")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"referenceMonth\":\"2026-12\",\"dryRun\":true}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(patch("/api/admin/students/{id}/billing-plan", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"planName\":\"Plano 3x\",\"monthlyFeeCents\":35000,\"billingDueDay\":10}"))
                 .andExpect(status().isForbidden());
 
         mockMvc.perform(get("/api/admin/payments")

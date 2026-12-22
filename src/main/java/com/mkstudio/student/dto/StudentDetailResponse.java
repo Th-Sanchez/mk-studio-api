@@ -24,7 +24,10 @@ public record StudentDetailResponse(
         StudentStatus status,
         Instant createdAt,
         Instant updatedAt,
-        AnamnesisDetailResponse latestAnamnesis
+        AnamnesisDetailResponse latestAnamnesis,
+        String planName,
+        Integer monthlyFeeCents,
+        Integer billingDueDay
 ) {
     public record AddressResponse(
             String zipCode,

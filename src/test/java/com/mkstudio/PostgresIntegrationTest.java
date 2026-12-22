@@ -1279,6 +1279,146 @@ class PostgresIntegrationTest {
     }
 
     @Test
+    void studentBillingPlanAndIdempotentMonthlyBatchGenerationFlow() throws Exception {
+        PublicRegistrationResponse registeredWithPlan = studentService.register(
+                registrationRequest("Fernanda Alves", "11912345678", cleanMedicalHistory()),
+                "198.51.100.85",
+                "IntegrationTest"
+        );
+        PublicRegistrationResponse registeredNoPlan = studentService.register(
+                registrationRequest("Diego Martins", "11987650000", cleanMedicalHistory()),
+                "198.51.100.85",
+                "IntegrationTest"
+        );
+        UUID studentWithPlanId = registeredWithPlan.studentId();
+        UUID studentNoPlanId = registeredNoPlan.studentId();
+        studentService.updateStatus(studentWithPlanId, StudentStatus.ACTIVE);
+        studentService.updateStatus(studentNoPlanId, StudentStatus.ACTIVE);
+
+        String adminToken = loginAsAdmin("198.51.100.86");
+
+        MvcResult instructorCreated = mockMvc.perform(post("/api/admin/users")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Instrutor Sem Plano",
+                                  "email": "sem.plano@mkstudio.local",
+                                  "password": "Instrutor123",
+                                  "role": "INSTRUCTOR"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn();
+        UUID instructorId = UUID.fromString(JsonPath.read(instructorCreated.getResponse().getContentAsString(), "$.id"));
+
+        try {
+            // Configurar plano mensal para Fernanda Alves
+            mockMvc.perform(patch("/api/admin/students/{id}/billing-plan", studentWithPlanId)
+                            .header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "planName": "Plano Hipertrofia 3x",
+                                      "monthlyFeeCents": 42000,
+                                      "billingDueDay": 10
+                                    }
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.planName").value("Plano Hipertrofia 3x"))
+                    .andExpect(jsonPath("$.monthlyFeeCents").value(42000))
+                    .andExpect(jsonPath("$.billingDueDay").value(10));
+
+            // RBAC: INSTRUCTOR recebe 403
+            MvcResult instructorLogin = mockMvc.perform(post("/api/auth/login")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.87");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "email": "sem.plano@mkstudio.local",
+                                      "password": "Instrutor123"
+                                    }
+                                    """))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String instructorToken = JsonPath.read(instructorLogin.getResponse().getContentAsString(), "$.accessToken");
+
+            mockMvc.perform(patch("/api/admin/students/{id}/billing-plan", studentWithPlanId)
+                            .header("Authorization", "Bearer " + instructorToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{}"))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(post("/api/admin/payments/generate-monthly")
+                            .header("Authorization", "Bearer " + instructorToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"referenceMonth\":\"2027-02\",\"dryRun\":true}"))
+                    .andExpect(status().isForbidden());
+
+            // Preview dryRun=true não persiste cobranças
+            mockMvc.perform(post("/api/admin/payments/generate-monthly")
+                            .header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"referenceMonth\":\"2027-02\",\"dryRun\":true}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.dryRun").value(true))
+                    .andExpect(jsonPath("$.eligibleCount").value(1))
+                    .andExpect(jsonPath("$.generatedCount").value(0))
+                    .andExpect(jsonPath("$.missingPlanCount").value(1))
+                    .andExpect(jsonPath("$.totalAmountCents").value(42000))
+                    .andExpect(jsonPath("$.candidates[0].dueDate").value("2027-02-10"));
+
+            mockMvc.perform(get("/api/admin/payments")
+                            .param("referenceMonth", "2027-02")
+                            .header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.payments", hasSize(0)));
+
+            // Execução real dryRun=false gera 1 cobrança PENDING e grava audit_log
+            mockMvc.perform(post("/api/admin/payments/generate-monthly")
+                            .header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"referenceMonth\":\"2027-02\",\"dryRun\":false}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.dryRun").value(false))
+                    .andExpect(jsonPath("$.generatedCount").value(1))
+                    .andExpect(jsonPath("$.generatedPayments[0].status").value("PENDING"))
+                    .andExpect(jsonPath("$.generatedPayments[0].amountCents").value(42000));
+
+            // Idempotência: segunda execução não duplica
+            mockMvc.perform(post("/api/admin/payments/generate-monthly")
+                            .header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"referenceMonth\":\"2027-02\",\"dryRun\":false}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.eligibleCount").value(0))
+                    .andExpect(jsonPath("$.generatedCount").value(0))
+                    .andExpect(jsonPath("$.alreadyBilledCount").value(1));
+
+            mockMvc.perform(get("/api/admin/audit-logs")
+                            .param("studentId", studentWithPlanId.toString())
+                            .header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.content[*].action", org.hamcrest.Matchers.hasItems(
+                            "STUDENT_UPDATED",
+                            "PAYMENT_CREATED"
+                    )));
+
+            mockMvc.perform(delete("/api/admin/students/{id}", studentWithPlanId)
+                            .header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isNoContent());
+            mockMvc.perform(delete("/api/admin/students/{id}", studentNoPlanId)
+                            .header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isNoContent());
+        } finally {
+            userRepository.deleteById(instructorId);
+        }
+    }
+
+    @Test
     void httpOnlyCookieRefreshRotationReuseDetectionAndCsrfFlow() throws Exception {
         MvcResult loginResult = mockMvc.perform(post("/api/auth/login")
                         .with(req -> {
