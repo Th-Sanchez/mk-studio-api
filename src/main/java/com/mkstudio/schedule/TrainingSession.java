@@ -34,6 +34,9 @@ public class TrainingSession {
     @Column(name = "instructor_name", length = 120)
     private String instructorName;
 
+    @Column(name = "recurrence_group_id")
+    private UUID recurrenceGroupId;
+
     @Column(name = "session_date", nullable = false)
     private LocalDate sessionDate;
 
@@ -112,6 +115,14 @@ public class TrainingSession {
 
     public void setInstructorName(String instructorName) {
         this.instructorName = instructorName;
+    }
+
+    public UUID getRecurrenceGroupId() {
+        return recurrenceGroupId;
+    }
+
+    public void setRecurrenceGroupId(UUID recurrenceGroupId) {
+        this.recurrenceGroupId = recurrenceGroupId;
     }
 
     public LocalDate getSessionDate() {

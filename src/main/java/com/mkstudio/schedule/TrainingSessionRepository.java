@@ -41,4 +41,28 @@ public interface TrainingSessionRepository extends JpaRepository<TrainingSession
             @Param("endTime") LocalTime endTime,
             @Param("excludeId") UUID excludeId
     );
+
+    @Query("""
+            SELECT DISTINCT s.sessionDate
+            FROM TrainingSession s
+            WHERE s.student.id = :studentId
+              AND s.sessionDate BETWEEN :from AND :to
+              AND s.status <> com.mkstudio.schedule.TrainingSessionStatus.CANCELED
+              AND s.startTime < :endTime
+              AND s.endTime > :startTime
+            ORDER BY s.sessionDate ASC
+            """)
+    List<LocalDate> findOverlappingActiveDates(
+            @Param("studentId") UUID studentId,
+            @Param("from") LocalDate from,
+            @Param("to") LocalDate to,
+            @Param("startTime") LocalTime startTime,
+            @Param("endTime") LocalTime endTime
+    );
+
+    @EntityGraph(attributePaths = "student")
+    List<TrainingSession> findAllByRecurrenceGroupIdAndSessionDateGreaterThanEqualOrderBySessionDateAscStartTimeAsc(
+            UUID recurrenceGroupId,
+            LocalDate fromDate
+    );
 }

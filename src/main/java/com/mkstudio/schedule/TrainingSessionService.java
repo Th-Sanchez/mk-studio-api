@@ -4,7 +4,10 @@ import com.mkstudio.audit.AuditActor;
 import com.mkstudio.common.ConflictException;
 import com.mkstudio.common.NormalizationUtils;
 import com.mkstudio.common.ResourceNotFoundException;
+import com.mkstudio.schedule.dto.CreateRecurringSessionsRequest;
 import com.mkstudio.schedule.dto.CreateTrainingSessionRequest;
+import com.mkstudio.schedule.dto.RecurringSessionsResponse;
+import com.mkstudio.schedule.dto.SeriesCancellationResponse;
 import com.mkstudio.schedule.dto.StudentAttendanceSummaryResponse;
 import com.mkstudio.schedule.dto.TrainingSessionResponse;
 import com.mkstudio.schedule.dto.UpdateAttendanceRequest;
@@ -17,10 +20,15 @@ import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.time.temporal.TemporalAdjusters;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,6 +36,16 @@ import org.springframework.transaction.annotation.Transactional;
 public class TrainingSessionService {
 
     private static final long MAX_RANGE_DAYS = 93L;
+    private static final DateTimeFormatter DATE_BR_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+
+    public record CancelSeriesResult(UUID studentId, SeriesCancellationResponse response) {
+    }
+
+    public record DeleteSessionResult(UUID studentId, UUID recurrenceGroupId, int deletedCount) {
+    }
+
+    private record ResolvedInstructor(UUID id, String name) {
+    }
 
     private final TrainingSessionRepository sessionRepository;
     private final StudentRepository studentRepository;
@@ -150,6 +168,145 @@ public class TrainingSessionService {
     }
 
     @Transactional
+    public RecurringSessionsResponse createRecurring(CreateRecurringSessionsRequest request, AuditActor actor) {
+        Student student = studentRepository.findById(request.studentId())
+                .orElseThrow(() -> new ResourceNotFoundException("Aluno não encontrado."));
+
+        validateTimeOrder(request.startTime(), request.endTime());
+
+        LocalDate endDate = request.startDate().plusWeeks(request.weeks()).minusDays(1);
+        List<LocalDate> candidateDates = new ArrayList<>();
+        for (LocalDate date = request.startDate(); !date.isAfter(endDate); date = date.plusDays(1)) {
+            if (request.daysOfWeek().contains(date.getDayOfWeek())) {
+                candidateDates.add(date);
+            }
+        }
+        if (candidateDates.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Nenhuma data corresponde aos dias da semana selecionados no período informado."
+            );
+        }
+
+        List<LocalDate> overlappingDates = sessionRepository.findOverlappingActiveDates(
+                student.getId(),
+                candidateDates.getFirst(),
+                candidateDates.getLast(),
+                request.startTime(),
+                request.endTime()
+        );
+        Set<LocalDate> overlappingSet = new HashSet<>(overlappingDates);
+        List<LocalDate> conflictingDates = candidateDates.stream()
+                .filter(overlappingSet::contains)
+                .toList();
+
+        boolean skipConflicts = Boolean.TRUE.equals(request.skipConflicts());
+        List<LocalDate> datesToCreate = candidateDates;
+        if (!conflictingDates.isEmpty()) {
+            if (!skipConflicts) {
+                String formatted = conflictingDates.stream()
+                        .map(DATE_BR_FORMATTER::format)
+                        .collect(Collectors.joining(", "));
+                throw new ConflictException(
+                        "Conflito de horário nas datas: " + formatted
+                                + ". Ajuste os horários ou marque a opção para pular conflitos."
+                );
+            }
+            Set<LocalDate> conflictSet = new HashSet<>(conflictingDates);
+            datesToCreate = candidateDates.stream()
+                    .filter(date -> !conflictSet.contains(date))
+                    .toList();
+            if (datesToCreate.isEmpty()) {
+                throw new ConflictException(
+                        "Todas as datas selecionadas já possuem sessões conflitantes neste horário."
+                );
+            }
+        }
+
+        ResolvedInstructor resolvedInstructor = resolveInstructor(request.instructorId(), actor);
+        UUID recurrenceGroupId = UUID.randomUUID();
+        String trimmedNotes = NormalizationUtils.trimToNull(request.notes());
+        String creatorName = actor != null ? resolveActorDisplayName(actor) : null;
+        UUID creatorId = actor != null ? actor.userId() : null;
+
+        List<TrainingSession> toCreate = new ArrayList<>(datesToCreate.size());
+        for (LocalDate date : datesToCreate) {
+            TrainingSession session = new TrainingSession();
+            session.setStudent(student);
+            session.setRecurrenceGroupId(recurrenceGroupId);
+            if (resolvedInstructor != null) {
+                session.setInstructorId(resolvedInstructor.id());
+                session.setInstructorName(resolvedInstructor.name());
+            }
+            session.setSessionDate(date);
+            session.setStartTime(request.startTime());
+            session.setEndTime(request.endTime());
+            session.setStatus(TrainingSessionStatus.SCHEDULED);
+            session.setNotes(trimmedNotes);
+            session.setCreatedByUserId(creatorId);
+            session.setCreatedByName(creatorName);
+            toCreate.add(session);
+        }
+
+        List<TrainingSessionResponse> saved = sessionRepository.saveAll(toCreate).stream()
+                .map(TrainingSessionResponse::from)
+                .toList();
+
+        return new RecurringSessionsResponse(
+                recurrenceGroupId,
+                saved.size(),
+                conflictingDates.size(),
+                conflictingDates,
+                saved
+        );
+    }
+
+    @Transactional
+    public CancelSeriesResult cancelFutureSeries(UUID sessionId) {
+        TrainingSession session = sessionRepository.findWithStudentById(sessionId)
+                .orElseThrow(() -> new ResourceNotFoundException("Sessão não encontrada."));
+        UUID studentId = session.getStudent().getId();
+        UUID recurrenceGroupId = session.getRecurrenceGroupId();
+
+        List<TrainingSession> targets;
+        if (recurrenceGroupId == null) {
+            targets = session.getStatus() != TrainingSessionStatus.COMPLETED
+                    ? List.of(session)
+                    : List.of();
+        } else {
+            targets = sessionRepository
+                    .findAllByRecurrenceGroupIdAndSessionDateGreaterThanEqualOrderBySessionDateAscStartTimeAsc(
+                            recurrenceGroupId,
+                            session.getSessionDate()
+                    )
+                    .stream()
+                    .filter(s -> s.getStatus() == TrainingSessionStatus.SCHEDULED
+                            || (s.getId().equals(sessionId) && s.getStatus() != TrainingSessionStatus.COMPLETED))
+                    .toList();
+        }
+
+        if (targets.isEmpty()) {
+            return new CancelSeriesResult(
+                    studentId,
+                    new SeriesCancellationResponse(recurrenceGroupId, 0, List.of())
+            );
+        }
+
+        for (TrainingSession target : targets) {
+            target.setStatus(TrainingSessionStatus.CANCELED);
+            target.setCheckedInAt(null);
+        }
+
+        List<TrainingSessionResponse> updated = sessionRepository.saveAll(targets).stream()
+                .map(TrainingSessionResponse::from)
+                .toList();
+
+        return new CancelSeriesResult(
+                studentId,
+                new SeriesCancellationResponse(recurrenceGroupId, updated.size(), updated)
+        );
+    }
+
+    @Transactional
     public TrainingSessionResponse update(UUID sessionId, UpdateTrainingSessionRequest request) {
         TrainingSession session = sessionRepository.findWithStudentById(sessionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Sessão não encontrada."));
@@ -198,24 +355,51 @@ public class TrainingSessionService {
 
     @Transactional
     public UUID delete(UUID sessionId) {
+        return delete(sessionId, SessionMutationScope.SINGLE).studentId();
+    }
+
+    @Transactional
+    public DeleteSessionResult delete(UUID sessionId, SessionMutationScope scope) {
         TrainingSession session = sessionRepository.findWithStudentById(sessionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Sessão não encontrada."));
         UUID studentId = session.getStudent().getId();
-        sessionRepository.delete(session);
-        return studentId;
+        UUID recurrenceGroupId = session.getRecurrenceGroupId();
+
+        if (scope != SessionMutationScope.FUTURE || recurrenceGroupId == null) {
+            sessionRepository.delete(session);
+            return new DeleteSessionResult(studentId, recurrenceGroupId, 1);
+        }
+
+        List<TrainingSession> toDelete = sessionRepository
+                .findAllByRecurrenceGroupIdAndSessionDateGreaterThanEqualOrderBySessionDateAscStartTimeAsc(
+                        recurrenceGroupId,
+                        session.getSessionDate()
+                )
+                .stream()
+                .filter(s -> s.getId().equals(sessionId) || s.getStatus() != TrainingSessionStatus.COMPLETED)
+                .toList();
+
+        sessionRepository.deleteAll(toDelete);
+        return new DeleteSessionResult(studentId, recurrenceGroupId, toDelete.size());
     }
 
-    private void applyInstructor(TrainingSession session, UUID instructorId, AuditActor actor) {
+    private ResolvedInstructor resolveInstructor(UUID instructorId, AuditActor actor) {
         if (instructorId != null) {
             User instructor = userRepository.findById(instructorId)
                     .orElseThrow(() -> new ResourceNotFoundException("Instrutor não encontrado."));
-            session.setInstructorId(instructor.getId());
-            session.setInstructorName(instructor.getName());
-            return;
+            return new ResolvedInstructor(instructor.getId(), instructor.getName());
         }
         if (actor != null) {
-            session.setInstructorId(actor.userId());
-            session.setInstructorName(resolveActorDisplayName(actor));
+            return new ResolvedInstructor(actor.userId(), resolveActorDisplayName(actor));
+        }
+        return null;
+    }
+
+    private void applyInstructor(TrainingSession session, UUID instructorId, AuditActor actor) {
+        ResolvedInstructor resolved = resolveInstructor(instructorId, actor);
+        if (resolved != null) {
+            session.setInstructorId(resolved.id());
+            session.setInstructorName(resolved.name());
         }
     }
 

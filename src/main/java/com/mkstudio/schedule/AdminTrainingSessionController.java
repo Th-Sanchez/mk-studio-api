@@ -3,7 +3,10 @@ package com.mkstudio.schedule;
 import com.mkstudio.audit.AuditAction;
 import com.mkstudio.audit.AuditActor;
 import com.mkstudio.audit.AuditLogService;
+import com.mkstudio.schedule.dto.CreateRecurringSessionsRequest;
 import com.mkstudio.schedule.dto.CreateTrainingSessionRequest;
+import com.mkstudio.schedule.dto.RecurringSessionsResponse;
+import com.mkstudio.schedule.dto.SeriesCancellationResponse;
 import com.mkstudio.schedule.dto.StudentAttendanceSummaryResponse;
 import com.mkstudio.schedule.dto.TrainingSessionResponse;
 import com.mkstudio.schedule.dto.UpdateAttendanceRequest;
@@ -80,6 +83,47 @@ public class AdminTrainingSessionController {
         return created;
     }
 
+    @PostMapping("/recurring")
+    @ResponseStatus(HttpStatus.CREATED)
+    public RecurringSessionsResponse createRecurring(
+            @Valid @RequestBody CreateRecurringSessionsRequest request,
+            Authentication authentication,
+            HttpServletRequest httpRequest
+    ) {
+        AuditActor actor = actor(authentication, httpRequest);
+        RecurringSessionsResponse created = sessionService.createRecurring(request, actor);
+        auditLogService.record(
+                AuditAction.SESSION_CREATED,
+                request.studentId(),
+                null,
+                actor,
+                "recurrenceGroupId=" + created.recurrenceGroupId()
+                        + "; createdCount=" + created.createdCount()
+                        + "; skippedCount=" + created.skippedCount()
+        );
+        return created;
+    }
+
+    @PostMapping("/{sessionId}/cancel-future")
+    public SeriesCancellationResponse cancelFuture(
+            @PathVariable UUID sessionId,
+            Authentication authentication,
+            HttpServletRequest httpRequest
+    ) {
+        TrainingSessionService.CancelSeriesResult result = sessionService.cancelFutureSeries(sessionId);
+        auditLogService.record(
+                AuditAction.SESSION_ATTENDANCE_UPDATED,
+                result.studentId(),
+                null,
+                actor(authentication, httpRequest),
+                "sessionId=" + sessionId
+                        + "; recurrenceGroupId=" + result.response().recurrenceGroupId()
+                        + "; scope=FUTURE; canceledCount=" + result.response().canceledCount()
+                        + "; status=CANCELED"
+        );
+        return result.response();
+    }
+
     @PutMapping("/{sessionId}")
     public TrainingSessionResponse update(
             @PathVariable UUID sessionId,
@@ -120,16 +164,20 @@ public class AdminTrainingSessionController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(
             @PathVariable UUID sessionId,
+            @RequestParam(defaultValue = "SINGLE") SessionMutationScope scope,
             Authentication authentication,
             HttpServletRequest httpRequest
     ) {
-        UUID studentId = sessionService.delete(sessionId);
+        TrainingSessionService.DeleteSessionResult result = sessionService.delete(sessionId, scope);
         auditLogService.record(
                 AuditAction.SESSION_DELETED,
-                studentId,
+                result.studentId(),
                 null,
                 actor(authentication, httpRequest),
                 "sessionId=" + sessionId
+                        + "; recurrenceGroupId=" + result.recurrenceGroupId()
+                        + "; scope=" + scope
+                        + "; deletedCount=" + result.deletedCount()
         );
     }
 

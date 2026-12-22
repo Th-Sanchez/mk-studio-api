@@ -1018,6 +1018,163 @@ class PostgresIntegrationTest {
     }
 
     @Test
+    void recurringTrainingSessionsConflictSkipAndSeriesCancelDeleteFlow() throws Exception {
+        PublicRegistrationResponse registered = studentService.register(
+                registrationRequest("Helena Costa", "11933334444", cleanMedicalHistory()),
+                "198.51.100.70",
+                "IntegrationTest"
+        );
+        UUID studentId = registered.studentId();
+        String adminToken = loginAsAdmin("198.51.100.71");
+
+        MvcResult instructorCreated = mockMvc.perform(post("/api/admin/users")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Instrutor Série",
+                                  "email": "serie.inst@mkstudio.local",
+                                  "password": "Instrutor123",
+                                  "role": "INSTRUCTOR"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn();
+        UUID instructorId = UUID.fromString(JsonPath.read(instructorCreated.getResponse().getContentAsString(), "$.id"));
+
+        try {
+            // Sessão existente na quarta da primeira semana gera conflito
+            mockMvc.perform(post("/api/admin/sessions")
+                            .header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "studentId": "%s",
+                                      "sessionDate": "2026-12-16",
+                                      "startTime": "08:00",
+                                      "endTime": "09:00"
+                                    }
+                                    """.formatted(studentId)))
+                    .andExpect(status().isCreated());
+
+            // Sem skipConflicts -> 409 listando 16/12/2026
+            mockMvc.perform(post("/api/admin/sessions/recurring")
+                            .header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "studentId": "%s",
+                                      "instructorId": "%s",
+                                      "startDate": "2026-12-14",
+                                      "daysOfWeek": ["MONDAY", "WEDNESDAY", "FRIDAY"],
+                                      "weeks": 2,
+                                      "startTime": "08:00",
+                                      "endTime": "09:00",
+                                      "skipConflicts": false,
+                                      "notes": "Grade recorrente"
+                                    }
+                                    """.formatted(studentId, instructorId)))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.message").value(containsString("16/12/2026")));
+
+            // Com skipConflicts -> cria 5 sessões e pula 16/12/2026
+            MvcResult recurringCreated = mockMvc.perform(post("/api/admin/sessions/recurring")
+                            .header("Authorization", "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "studentId": "%s",
+                                      "instructorId": "%s",
+                                      "startDate": "2026-12-14",
+                                      "daysOfWeek": ["MONDAY", "WEDNESDAY", "FRIDAY"],
+                                      "weeks": 2,
+                                      "startTime": "08:00",
+                                      "endTime": "09:00",
+                                      "skipConflicts": true,
+                                      "notes": "Grade recorrente"
+                                    }
+                                    """.formatted(studentId, instructorId)))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.createdCount").value(5))
+                    .andExpect(jsonPath("$.skippedCount").value(1))
+                    .andExpect(jsonPath("$.skippedDates[0]").value("2026-12-16"))
+                    .andExpect(jsonPath("$.recurrenceGroupId").isNotEmpty())
+                    .andReturn();
+
+            String responseJson = recurringCreated.getResponse().getContentAsString();
+            String secondSessionId = JsonPath.read(responseJson, "$.sessions[1].id");
+
+            // RBAC: INSTRUCTOR recebe 403 nos endpoints de recorrência/série
+            MvcResult instructorLogin = mockMvc.perform(post("/api/auth/login")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.72");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "email": "serie.inst@mkstudio.local",
+                                      "password": "Instrutor123"
+                                    }
+                                    """))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String instructorToken = JsonPath.read(instructorLogin.getResponse().getContentAsString(), "$.accessToken");
+
+            mockMvc.perform(post("/api/admin/sessions/recurring")
+                            .header("Authorization", "Bearer " + instructorToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{}"))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(post("/api/admin/sessions/{sessionId}/cancel-future", secondSessionId)
+                            .header("Authorization", "Bearer " + instructorToken))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(delete("/api/admin/sessions/{sessionId}", secondSessionId)
+                            .param("scope", "FUTURE")
+                            .header("Authorization", "Bearer " + instructorToken))
+                    .andExpect(status().isForbidden());
+
+            // Cancelamento da série a partir da 2ª ocorrência (cancela 4 sessões futuras, mantém 1ª)
+            mockMvc.perform(post("/api/admin/sessions/{sessionId}/cancel-future", secondSessionId)
+                            .header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.canceledCount").value(4));
+
+            // Exclusão da série a partir da 2ª ocorrência (remove 4, mantém 1ª da série + 1 avulsa)
+            mockMvc.perform(delete("/api/admin/sessions/{sessionId}", secondSessionId)
+                            .param("scope", "FUTURE")
+                            .header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isNoContent());
+
+            mockMvc.perform(get("/api/admin/sessions")
+                            .param("from", "2026-12-14")
+                            .param("to", "2026-12-27")
+                            .param("studentId", studentId.toString())
+                            .header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(2)));
+
+            mockMvc.perform(get("/api/admin/audit-logs")
+                            .param("studentId", studentId.toString())
+                            .header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.content[*].action", org.hamcrest.Matchers.hasItems(
+                            "SESSION_CREATED",
+                            "SESSION_ATTENDANCE_UPDATED",
+                            "SESSION_DELETED"
+                    )));
+
+            mockMvc.perform(delete("/api/admin/students/{id}", studentId)
+                            .header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isNoContent());
+        } finally {
+            userRepository.deleteById(instructorId);
+        }
+    }
+
+    @Test
     void billingPaymentsRbacAuditAndCascadeDeleteFlow() throws Exception {
         PublicRegistrationResponse registered = studentService.register(
                 registrationRequest("Patrícia Rocha", "11911112222", cleanMedicalHistory()),

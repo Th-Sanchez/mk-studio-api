@@ -10,7 +10,9 @@ import static org.mockito.Mockito.when;
 import com.mkstudio.audit.AuditActor;
 import com.mkstudio.common.ConflictException;
 import com.mkstudio.common.ResourceNotFoundException;
+import com.mkstudio.schedule.dto.CreateRecurringSessionsRequest;
 import com.mkstudio.schedule.dto.CreateTrainingSessionRequest;
+import com.mkstudio.schedule.dto.RecurringSessionsResponse;
 import com.mkstudio.schedule.dto.StudentAttendanceSummaryResponse;
 import com.mkstudio.schedule.dto.TrainingSessionResponse;
 import com.mkstudio.schedule.dto.UpdateAttendanceRequest;
@@ -19,10 +21,12 @@ import com.mkstudio.student.StudentRepository;
 import com.mkstudio.user.User;
 import com.mkstudio.user.UserRepository;
 import com.mkstudio.user.UserRole;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -174,6 +178,134 @@ class TrainingSessionServiceTest {
         when(studentRepository.existsById(missingId)).thenReturn(false);
         assertThatThrownBy(() -> sessionService.getStudentAttendance(missingId))
                 .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void createRecurringGeneratesSeriesHandlesConflictsAndSkipsWhenRequested() {
+        UUID studentId = UUID.randomUUID();
+        UUID instructorId = UUID.randomUUID();
+        Student student = buildStudent(studentId, "Maria Silva");
+        User instructor = new User();
+        instructor.setId(instructorId);
+        instructor.setName("Camila Instrutora");
+        instructor.setRole(UserRole.INSTRUCTOR);
+        AuditActor actor = new AuditActor(UUID.randomUUID(), "admin@mkstudio.local", "Personal MK", null, null);
+
+        LocalDate startMonday = LocalDate.of(2026, 12, 14);
+        LocalDate endRange = LocalDate.of(2027, 1, 8); // Friday of week 4
+        LocalDate conflictDate = LocalDate.of(2026, 12, 16);
+
+        when(studentRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(userRepository.findById(instructorId)).thenReturn(Optional.of(instructor));
+        when(sessionRepository.findOverlappingActiveDates(
+                studentId, startMonday, endRange, LocalTime.of(8, 0), LocalTime.of(9, 0)
+        )).thenReturn(List.of(conflictDate));
+
+        CreateRecurringSessionsRequest failRequest = new CreateRecurringSessionsRequest(
+                studentId,
+                instructorId,
+                startMonday,
+                Set.of(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY),
+                4,
+                LocalTime.of(8, 0),
+                LocalTime.of(9, 0),
+                false,
+                "Série hipertrofia"
+        );
+
+        assertThatThrownBy(() -> sessionService.createRecurring(failRequest, actor))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("16/12/2026");
+        verify(sessionRepository, never()).saveAll(any());
+
+        when(sessionRepository.saveAll(any())).thenAnswer(inv -> {
+            List<TrainingSession> list = inv.getArgument(0);
+            for (TrainingSession s : list) {
+                s.setId(UUID.randomUUID());
+            }
+            return list;
+        });
+
+        CreateRecurringSessionsRequest skipRequest = new CreateRecurringSessionsRequest(
+                studentId,
+                instructorId,
+                startMonday,
+                Set.of(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY),
+                4,
+                LocalTime.of(8, 0),
+                LocalTime.of(9, 0),
+                true,
+                "Série hipertrofia"
+        );
+
+        RecurringSessionsResponse created = sessionService.createRecurring(skipRequest, actor);
+        assertThat(created.recurrenceGroupId()).isNotNull();
+        assertThat(created.createdCount()).isEqualTo(11);
+        assertThat(created.skippedCount()).isEqualTo(1);
+        assertThat(created.skippedDates()).containsExactly(conflictDate);
+        assertThat(created.sessions()).allSatisfy(s -> {
+            assertThat(s.recurrenceGroupId()).isEqualTo(created.recurrenceGroupId());
+            assertThat(s.instructorName()).isEqualTo("Camila Instrutora");
+            assertThat(s.notes()).isEqualTo("Série hipertrofia");
+        });
+
+        // All-conflict case with skipConflicts=true throws 409
+        when(sessionRepository.findOverlappingActiveDates(
+                studentId, startMonday, startMonday, LocalTime.of(8, 0), LocalTime.of(9, 0)
+        )).thenReturn(List.of(startMonday));
+        CreateRecurringSessionsRequest allConflictRequest = new CreateRecurringSessionsRequest(
+                studentId,
+                instructorId,
+                startMonday,
+                Set.of(DayOfWeek.MONDAY),
+                1,
+                LocalTime.of(8, 0),
+                LocalTime.of(9, 0),
+                true,
+                null
+        );
+        assertThatThrownBy(() -> sessionService.createRecurring(allConflictRequest, actor))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("Todas as datas");
+    }
+
+    @Test
+    void cancelFutureAndDeleteFuturePreserveCompletedSessions() {
+        UUID studentId = UUID.randomUUID();
+        UUID groupId = UUID.randomUUID();
+        Student student = buildStudent(studentId, "Pedro Lima");
+
+        TrainingSession pivot = buildSession(UUID.randomUUID(), student, TrainingSessionStatus.SCHEDULED);
+        pivot.setRecurrenceGroupId(groupId);
+        pivot.setSessionDate(LocalDate.of(2026, 12, 21));
+
+        TrainingSession completedFuture = buildSession(UUID.randomUUID(), student, TrainingSessionStatus.COMPLETED);
+        completedFuture.setRecurrenceGroupId(groupId);
+        completedFuture.setSessionDate(LocalDate.of(2026, 12, 23));
+
+        TrainingSession scheduledFuture = buildSession(UUID.randomUUID(), student, TrainingSessionStatus.SCHEDULED);
+        scheduledFuture.setRecurrenceGroupId(groupId);
+        scheduledFuture.setSessionDate(LocalDate.of(2026, 12, 28));
+
+        when(sessionRepository.findWithStudentById(pivot.getId())).thenReturn(Optional.of(pivot));
+        when(sessionRepository.findAllByRecurrenceGroupIdAndSessionDateGreaterThanEqualOrderBySessionDateAscStartTimeAsc(
+                groupId, pivot.getSessionDate()
+        )).thenReturn(List.of(pivot, completedFuture, scheduledFuture));
+        when(sessionRepository.saveAll(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        TrainingSessionService.CancelSeriesResult cancelResult = sessionService.cancelFutureSeries(pivot.getId());
+        assertThat(cancelResult.response().canceledCount()).isEqualTo(2);
+        assertThat(pivot.getStatus()).isEqualTo(TrainingSessionStatus.CANCELED);
+        assertThat(scheduledFuture.getStatus()).isEqualTo(TrainingSessionStatus.CANCELED);
+        assertThat(completedFuture.getStatus()).isEqualTo(TrainingSessionStatus.COMPLETED);
+
+        TrainingSessionService.DeleteSessionResult deleteResult = sessionService.delete(
+                pivot.getId(),
+                SessionMutationScope.FUTURE
+        );
+        assertThat(deleteResult.deletedCount()).isEqualTo(2);
+        assertThat(deleteResult.recurrenceGroupId()).isEqualTo(groupId);
+        verify(sessionRepository).deleteAll(List.of(pivot, scheduledFuture));
     }
 
     private static Student buildStudent(UUID id, String fullName) {

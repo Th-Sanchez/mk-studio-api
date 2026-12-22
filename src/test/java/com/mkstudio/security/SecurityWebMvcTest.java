@@ -43,6 +43,7 @@ import com.mkstudio.health.HealthController;
 import com.mkstudio.observability.RequestIdFilter;
 import jakarta.servlet.http.Cookie;
 import com.mkstudio.schedule.AdminTrainingSessionController;
+import com.mkstudio.schedule.SessionMutationScope;
 import com.mkstudio.schedule.TrainingSessionService;
 import com.mkstudio.schedule.TrainingSessionStatus;
 import com.mkstudio.schedule.dto.StudentAttendanceSummaryResponse;
@@ -695,6 +696,7 @@ class SecurityWebMvcTest {
                 "11987654321",
                 UUID.randomUUID(),
                 "Camila",
+                null,
                 LocalDate.of(2026, 12, 15),
                 java.time.LocalTime.of(9, 0),
                 java.time.LocalTime.of(10, 0),
@@ -710,7 +712,8 @@ class SecurityWebMvcTest {
                 .thenReturn(new StudentAttendanceSummaryResponse(0, 1, 0, 0, 100.0, List.of(sample)));
         when(trainingSessionService.updateAttendance(eq(sessionId), any())).thenReturn(sample);
         when(trainingSessionService.create(any(), any())).thenReturn(sample);
-        when(trainingSessionService.delete(sessionId)).thenReturn(studentId);
+        when(trainingSessionService.delete(sessionId, SessionMutationScope.SINGLE))
+                .thenReturn(new TrainingSessionService.DeleteSessionResult(studentId, null, 1));
 
         mockMvc.perform(get("/api/admin/sessions"))
                 .andExpect(status().isUnauthorized());
@@ -744,6 +747,16 @@ class SecurityWebMvcTest {
                 .andExpect(status().isForbidden());
 
         mockMvc.perform(delete("/api/admin/sessions/{sessionId}", sessionId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/admin/sessions/recurring")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/admin/sessions/{sessionId}/cancel-future", sessionId)
                         .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
                 .andExpect(status().isForbidden());
 
