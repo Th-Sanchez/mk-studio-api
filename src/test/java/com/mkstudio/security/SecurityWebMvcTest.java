@@ -65,6 +65,10 @@ import com.mkstudio.user.AdminUserController;
 import com.mkstudio.user.AdminUserService;
 import com.mkstudio.user.UserRole;
 import com.mkstudio.user.dto.UserSummaryResponse;
+import com.mkstudio.workout.AdminWorkoutController;
+import com.mkstudio.workout.WorkoutService;
+import com.mkstudio.workout.dto.WorkoutExerciseLogResponse;
+import com.mkstudio.workout.dto.WorkoutPlanResponse;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -96,7 +100,8 @@ import org.springframework.test.web.servlet.MockMvc;
         AdminAuditLogController.class,
         AdminUserController.class,
         AdminTrainingSessionController.class,
-        AdminBillingController.class
+        AdminBillingController.class,
+        AdminWorkoutController.class
 })
 @Import({
         SecurityConfig.class,
@@ -134,6 +139,9 @@ class SecurityWebMvcTest {
 
     @MockitoBean
     private BillingService billingService;
+
+    @MockitoBean
+    private WorkoutService workoutService;
 
     @Test
     void publicHealthEndpointIsAccessibleWithoutAuth() throws Exception {
@@ -912,6 +920,107 @@ class SecurityWebMvcTest {
                 .andExpect(status().isOk())
                 .andExpect(header().stringValues(HttpHeaders.SET_COOKIE,
                         hasItem(containsString("Max-Age=0"))));
+    }
+
+    @Test
+    void workoutEndpointsAllowInstructorReadWriteButRestrictDeleteToAdmin() throws Exception {
+        UUID studentId = UUID.randomUUID();
+        UUID planId = UUID.randomUUID();
+        UUID exerciseId = UUID.randomUUID();
+        UUID logId = UUID.randomUUID();
+
+        WorkoutPlanResponse stubPlan = new WorkoutPlanResponse(
+                planId, studentId, "A", "Superiores", null, true, 0, "Admin",
+                Instant.now(), Instant.now(), List.of()
+        );
+        WorkoutExerciseLogResponse stubLog = new WorkoutExerciseLogResponse(
+                logId, exerciseId, "Supino", "A", LocalDate.of(2026, 12, 20),
+                4, "10", new BigDecimal("40.00"), null, "Camila", Instant.now()
+        );
+
+        when(workoutService.listPlans(studentId)).thenReturn(List.of(stubPlan));
+        when(workoutService.createPlan(eq(studentId), any(), any())).thenReturn(stubPlan);
+        when(workoutService.updatePlan(eq(studentId), eq(planId), any(), any())).thenReturn(stubPlan);
+        when(workoutService.duplicatePlan(eq(studentId), eq(planId), any())).thenReturn(stubPlan);
+        when(workoutService.listExerciseLogs(studentId, planId, exerciseId)).thenReturn(List.of(stubLog));
+        when(workoutService.logExerciseLoad(eq(studentId), eq(planId), eq(exerciseId), any(), any()))
+                .thenReturn(stubLog);
+
+        String planBody = """
+                {
+                  "divisionLabel": "A",
+                  "title": "Superiores",
+                  "exercises": [
+                    { "name": "Supino reto", "setsCount": 4, "repsTarget": "8-10" }
+                  ]
+                }
+                """;
+        String logBody = """
+                {
+                  "performedDate": "2026-12-20",
+                  "setsCompleted": 4,
+                  "repsPerformed": "10",
+                  "loadKg": 40.0
+                }
+                """;
+
+        // Unauthenticated -> 401
+        mockMvc.perform(get("/api/admin/students/{id}/workouts", studentId))
+                .andExpect(status().isUnauthorized());
+
+        // INSTRUCTOR allowed on GET/POST/PUT/duplicate/logs
+        mockMvc.perform(get("/api/admin/students/{id}/workouts", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].divisionLabel").value("A"));
+
+        mockMvc.perform(post("/api/admin/students/{id}/workouts", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(planBody))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(put("/api/admin/students/{id}/workouts/{planId}", studentId, planId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(planBody))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/admin/students/{id}/workouts/{planId}/duplicate", studentId, planId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(get("/api/admin/students/{id}/workouts/{planId}/exercises/{exId}/logs",
+                        studentId, planId, exerciseId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/admin/students/{id}/workouts/{planId}/exercises/{exId}/logs",
+                        studentId, planId, exerciseId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(logBody))
+                .andExpect(status().isCreated());
+
+        // INSTRUCTOR forbidden on DELETE
+        mockMvc.perform(delete("/api/admin/students/{id}/workouts/{planId}", studentId, planId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(delete("/api/admin/students/{id}/workouts/{planId}/exercises/{exId}/logs/{logId}",
+                        studentId, planId, exerciseId, logId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+
+        // ADMIN allowed on DELETE
+        mockMvc.perform(delete("/api/admin/students/{id}/workouts/{planId}", studentId, planId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(delete("/api/admin/students/{id}/workouts/{planId}/exercises/{exId}/logs/{logId}",
+                        studentId, planId, exerciseId, logId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isNoContent());
     }
 
     private String mintSignedJwt(String scope) {

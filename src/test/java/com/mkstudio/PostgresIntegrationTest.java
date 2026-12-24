@@ -1558,6 +1558,135 @@ class PostgresIntegrationTest {
                 .orElse("");
     }
 
+    @Test
+    void workoutPlansCrudDuplicateLoadProgressionAndCascadeDeleteFlow() throws Exception {
+        PublicRegistrationResponse registered = studentService.register(
+                registrationRequest("Renata Treino", "11944445555", cleanMedicalHistory()),
+                "198.51.100.90",
+                "IntegrationTest"
+        );
+        UUID studentId = registered.studentId();
+        String token = loginAsAdmin("198.51.100.91");
+
+        // Create Treino A
+        MvcResult createResult = mockMvc.perform(post("/api/admin/students/{id}/workouts", studentId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "divisionLabel": "A",
+                                  "title": "Inferiores",
+                                  "goalNotes": "Foco em quadríceps",
+                                  "exercises": [
+                                    {
+                                      "name": "Agachamento livre",
+                                      "muscleGroup": "Quadríceps",
+                                      "setsCount": 4,
+                                      "repsTarget": "8-10",
+                                      "targetLoadKg": 40.0,
+                                      "restSeconds": 90
+                                    }
+                                  ]
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.divisionLabel").value("A"))
+                .andExpect(jsonPath("$.exercises", hasSize(1)))
+                .andReturn();
+
+        String planId = JsonPath.read(createResult.getResponse().getContentAsString(), "$.id");
+        String exerciseId = JsonPath.read(createResult.getResponse().getContentAsString(), "$.exercises[0].id");
+
+        // Duplicate to Treino B (no logs copied)
+        mockMvc.perform(post("/api/admin/students/{id}/workouts/{planId}/duplicate", studentId, planId)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.divisionLabel").value("B"))
+                .andExpect(jsonPath("$.exercises[0].logsCount").value(0));
+
+        // Log two progressive loads: 40.0 -> 45.0
+        mockMvc.perform(post("/api/admin/students/{id}/workouts/{planId}/exercises/{exId}/logs",
+                        studentId, planId, exerciseId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "performedDate": "2026-12-10",
+                                  "setsCompleted": 4,
+                                  "repsPerformed": "10",
+                                  "loadKg": 40.0
+                                }
+                                """))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(post("/api/admin/students/{id}/workouts/{planId}/exercises/{exId}/logs",
+                        studentId, planId, exerciseId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "performedDate": "2026-12-17",
+                                  "setsCompleted": 4,
+                                  "repsPerformed": "9",
+                                  "loadKg": 45.0,
+                                  "notes": "Boa execução"
+                                }
+                                """))
+                .andExpect(status().isCreated());
+
+        // Edit Treino A preserving exercise ID and load history
+        mockMvc.perform(put("/api/admin/students/{id}/workouts/{planId}", studentId, planId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "divisionLabel": "A",
+                                  "title": "Inferiores — Fase 2",
+                                  "exercises": [
+                                    {
+                                      "id": "%s",
+                                      "name": "Agachamento livre com barra",
+                                      "muscleGroup": "Quadríceps",
+                                      "setsCount": 4,
+                                      "repsTarget": "8-10",
+                                      "targetLoadKg": 45.0,
+                                      "restSeconds": 120
+                                    }
+                                  ]
+                                }
+                                """.formatted(exerciseId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.title").value("Inferiores — Fase 2"))
+                .andExpect(jsonPath("$.exercises[0].id").value(exerciseId))
+                .andExpect(jsonPath("$.exercises[0].latestLoadKg").value(45.0))
+                .andExpect(jsonPath("$.exercises[0].previousLoadKg").value(40.0))
+                .andExpect(jsonPath("$.exercises[0].loadDeltaKg").value(5.0))
+                .andExpect(jsonPath("$.exercises[0].logsCount").value(2));
+
+        // Verify audit logs recorded
+        mockMvc.perform(get("/api/admin/audit-logs")
+                        .param("studentId", studentId.toString())
+                        .param("action", "WORKOUT_LOAD_LOGGED")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2));
+
+        // Cascade delete when student is deleted
+        studentRepository.deleteById(studentId);
+        Integer remainingPlans = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM workout_plans WHERE student_id = ?",
+                Integer.class,
+                studentId
+        );
+        Integer remainingLogs = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM workout_exercise_logs WHERE student_id = ?",
+                Integer.class,
+                studentId
+        );
+        assertThat(remainingPlans).isZero();
+        assertThat(remainingLogs).isZero();
+    }
+
     private String loginAsAdmin(String remoteAddr) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/auth/login")
                         .with(req -> {
