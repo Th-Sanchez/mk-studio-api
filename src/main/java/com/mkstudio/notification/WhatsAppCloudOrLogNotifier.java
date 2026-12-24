@@ -158,6 +158,87 @@ public class WhatsAppCloudOrLogNotifier implements WhatsAppNotifier {
         dispatchTextMessage(formattedPhone, message, "código de acesso do portal", studentId);
     }
 
+    @Override
+    public boolean sendReminderMessage(
+            UUID studentId,
+            String normalizedStudentPhone,
+            String message,
+            String reminderType
+    ) {
+        String formattedPhone = formatRecipientPhone(normalizedStudentPhone, countryCode);
+        if (formattedPhone == null) {
+            throw new IllegalStateException("Telefone inválido para envio de lembrete WhatsApp.");
+        }
+        return dispatchTextMessageWithResult(formattedPhone, message, reminderType, studentId);
+    }
+
+    @Override
+    public boolean sendStudioInternalAlert(UUID studentId, String message, String alertType) {
+        String formattedStudioPhone = formatRecipientPhone(studioPhone, countryCode);
+        if (formattedStudioPhone == null) {
+            if (!enabled || !isProdProfile()) {
+                log.info("[WHATSAPP-DRY-RUN] Alerta interno ({}) para studentId={} registrado localmente.", alertType, studentId);
+                return false;
+            }
+            throw new IllegalStateException("APP_WHATSAPP_STUDIO_PHONE não configurado.");
+        }
+        return dispatchTextMessageWithResult(formattedStudioPhone, message, alertType, studentId);
+    }
+
+    private boolean dispatchTextMessageWithResult(
+            String toDigits,
+            String body,
+            String notificationType,
+            UUID studentId
+    ) {
+        String maskedPhone = maskPhone(toDigits);
+        if (!enabled || phoneNumberId.isBlank() || accessToken.isBlank()) {
+            if (isProdProfile()) {
+                log.warn(
+                        "Integração WhatsApp sem credenciais para {} (studentId={}).",
+                        notificationType,
+                        studentId
+                );
+                return false;
+            }
+            log.info(
+                    "[WHATSAPP-DRY-RUN] {} para {} (studentId={}) — integração desabilitada.",
+                    notificationType,
+                    maskedPhone,
+                    studentId
+            );
+            return true;
+        }
+
+        URI messagesUri = URI.create(apiBaseUrl + "/" + phoneNumberId + "/messages");
+        String payload = "{\"messaging_product\":\"whatsapp\""
+                + ",\"recipient_type\":\"individual\""
+                + ",\"to\":" + jsonString(toDigits)
+                + ",\"type\":\"text\""
+                + ",\"text\":{\"preview_url\":false,\"body\":" + jsonString(body) + "}}";
+
+        HttpRequest request = HttpRequest.newBuilder(messagesUri)
+                .timeout(Duration.ofSeconds(10))
+                .header("Authorization", "Bearer " + accessToken)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(payload))
+                .build();
+
+        try {
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() >= 200 && response.statusCode() < 300) {
+                log.info("Notificação WhatsApp ({}) enviada para {} (studentId={}).", notificationType, maskedPhone, studentId);
+                return true;
+            }
+            throw new IllegalStateException("WhatsApp HTTP " + response.statusCode());
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Envio WhatsApp interrompido.", ex);
+        } catch (IOException ex) {
+            throw new IllegalStateException("Erro de comunicação WhatsApp: " + ex.getMessage(), ex);
+        }
+    }
+
     private void dispatchTextMessage(
             String toDigits,
             String body,

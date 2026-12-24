@@ -131,7 +131,7 @@ class PostgresIntegrationTest {
                 "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank",
                 String.class
         );
-        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "15", "16", "17", "18", "19");
+        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "15", "16", "17", "18", "19", "20");
 
         String token = loginAsAdmin("198.51.100.10");
         assertThat(token).isNotBlank();
@@ -2349,6 +2349,113 @@ class PostgresIntegrationTest {
                 .andExpect(jsonPath("$.pixInfo.pixKey").value("financeiro@mkstudio.com.br"))
                 .andExpect(jsonPath("$.payments[0].pixPayload").value(containsString("financeiro@mkstudio.com.br")))
                 .andExpect(jsonPath("$.payments[0].pixQrCodeDataUrl").value(containsString("data:image/svg+xml;base64,")));
+    }
+
+    @Test
+    void remindersDispatchOptOutIdempotencyAndChurnRiskFlow() throws Exception {
+        PublicRegistrationResponse regOptIn = studentService.register(
+                registrationRequest("Aluna OptIn", "11944440001", cleanMedicalHistory()),
+                "198.51.100.160",
+                "IntegrationTest"
+        );
+        PublicRegistrationResponse regOptOut = studentService.register(
+                registrationRequest("Aluno OptOut", "11944440002", cleanMedicalHistory()),
+                "198.51.100.161",
+                "IntegrationTest"
+        );
+        PublicRegistrationResponse regChurn = studentService.register(
+                registrationRequest("Aluno Risco Evasao", "11944440003", cleanMedicalHistory()),
+                "198.51.100.162",
+                "IntegrationTest"
+        );
+        studentService.updateStatus(regOptIn.studentId(), StudentStatus.ACTIVE);
+        studentService.updateStatus(regOptOut.studentId(), StudentStatus.ACTIVE);
+        studentService.updateStatus(regChurn.studentId(), StudentStatus.ACTIVE);
+
+        String adminBearer = loginAsAdmin("198.51.100.163");
+
+        // Opt-out Student B (LGPD)
+        mockMvc.perform(patch("/api/admin/students/{id}/communications-opt-in", regOptOut.studentId())
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"optIn\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.communicationsOptIn").value(false));
+
+        LocalDate todaySp = LocalDate.now(java.time.ZoneId.of("America/Sao_Paulo"));
+
+        // Create D-1 sessions for OptIn and OptOut
+        mockMvc.perform(post("/api/admin/sessions")
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "studentId": "%s",
+                                  "sessionDate": "%s",
+                                  "startTime": "09:00",
+                                  "endTime": "10:00"
+                                }
+                                """.formatted(regOptIn.studentId(), todaySp.plusDays(1))))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(post("/api/admin/sessions")
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "studentId": "%s",
+                                  "sessionDate": "%s",
+                                  "startTime": "10:00",
+                                  "endTime": "11:00"
+                                }
+                                """.formatted(regOptOut.studentId(), todaySp.plusDays(1))))
+                .andExpect(status().isCreated());
+
+        // Create D-2 Pix payment for OptIn
+        mockMvc.perform(post("/api/admin/payments")
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "studentId": "%s",
+                                  "description": "Mensalidade Lembrete",
+                                  "referenceMonth": "2026-12",
+                                  "amountCents": 35000,
+                                  "dueDate": "%s"
+                                }
+                                """.formatted(regOptIn.studentId(), todaySp.plusDays(2))))
+                .andExpect(status().isCreated());
+
+        // Backdate Churn student creation to 20 days ago (no completed/upcoming sessions)
+        jdbcTemplate.update(
+                "UPDATE students SET created_at = NOW() - INTERVAL '20 days' WHERE id = ?",
+                regChurn.studentId()
+        );
+
+        mockMvc.perform(get("/api/admin/reminders/churn-risk")
+                        .header("Authorization", "Bearer " + adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.studentId == '%s')]".formatted(regChurn.studentId()), hasSize(1)));
+
+        // First run sends reminders & churn alert, skips opt-out
+        mockMvc.perform(post("/api/admin/reminders/run")
+                        .header("Authorization", "Bearer " + adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.sentCount").value(3))
+                .andExpect(jsonPath("$.skippedOptOutCount").value(1))
+                .andExpect(jsonPath("$.failedCount").value(0));
+
+        // Second run is strictly idempotent (3 sent + 1 skipped opt-out already recorded)
+        mockMvc.perform(post("/api/admin/reminders/run")
+                        .header("Authorization", "Bearer " + adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.sentCount").value(0))
+                .andExpect(jsonPath("$.skippedDuplicateCount").value(4));
+
+        mockMvc.perform(get("/api/admin/reminders/dispatches")
+                        .header("Authorization", "Bearer " + adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(4));
     }
 
     private String loginAsAdmin(String remoteAddr) throws Exception {

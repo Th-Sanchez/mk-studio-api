@@ -107,6 +107,14 @@ app:
     batch-size: ${APP_RETENTION_BATCH_SIZE:100}
   assessment:
     reassessment-due-days: ${APP_REASSESSMENT_DUE_DAYS:60}
+  reminders:
+    enabled: ${APP_REMINDERS_ENABLED:false}
+    cron: ${APP_REMINDERS_CRON:0 0 8 * * *}
+    timezone: ${APP_REMINDERS_TIMEZONE:America/Sao_Paulo}
+    session-days-before: ${APP_REMINDERS_SESSION_DAYS_BEFORE:1}
+    payment-due-days-before: ${APP_REMINDERS_PAYMENT_DUE_DAYS_BEFORE:2}
+    payment-overdue-days-after: ${APP_REMINDERS_PAYMENT_OVERDUE_DAYS_AFTER:3}
+    churn-inactivity-days: ${APP_REMINDERS_CHURN_INACTIVITY_DAYS:14}
   portal:
     session-notice-hours: ${APP_PORTAL_SESSION_NOTICE_HOURS:12}
     timezone: ${APP_PORTAL_TIMEZONE:America/Sao_Paulo}

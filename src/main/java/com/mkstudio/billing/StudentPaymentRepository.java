@@ -1,5 +1,6 @@
 package com.mkstudio.billing;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -18,6 +19,12 @@ public interface StudentPaymentRepository extends JpaRepository<StudentPayment, 
 
     @EntityGraph(attributePaths = "student")
     Optional<StudentPayment> findWithStudentById(UUID id);
+
+    @EntityGraph(attributePaths = "student")
+    List<StudentPayment> findAllByDueDateAndStatusOrderByCreatedAtAsc(
+            LocalDate dueDate,
+            PaymentStatus status
+    );
 
     @Query("""
             SELECT DISTINCT p.student.id

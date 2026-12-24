@@ -24,4 +24,17 @@ public interface WhatsAppNotifier {
             String magicLinkUrl,
             long expirationMinutes
     );
+
+    boolean sendReminderMessage(
+            UUID studentId,
+            String normalizedStudentPhone,
+            String message,
+            String reminderType
+    );
+
+    boolean sendStudioInternalAlert(
+            UUID studentId,
+            String message,
+            String alertType
+    );
 }

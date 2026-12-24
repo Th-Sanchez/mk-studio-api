@@ -718,8 +718,21 @@ public class StudentService {
                 anamnesisDto,
                 student.getPlanName(),
                 student.getMonthlyFeeCents(),
-                student.getBillingDueDay() == null ? null : student.getBillingDueDay().intValue()
+                student.getBillingDueDay() == null ? null : student.getBillingDueDay().intValue(),
+                student.isCommunicationsOptIn()
         );
+    }
+
+    @Transactional
+    public StudentDetailResponse updateCommunicationsOptIn(UUID studentId, boolean optIn) {
+        Student student = findStudentOrThrow(studentId);
+        student.setCommunicationsOptIn(optIn);
+        student.setCommunicationsOptInUpdatedAt(Instant.now());
+        Student saved = studentRepository.save(student);
+        StudentAnamnesis latest = anamnesisRepository
+                .findFirstByStudentIdOrderByCreatedAtDesc(studentId)
+                .orElse(null);
+        return toDetailResponse(saved, latest);
     }
 
     private AnamnesisHistoryItemResponse toHistoryItemResponse(StudentAnamnesis anamnesis) {

@@ -52,6 +52,9 @@ import com.mkstudio.portal.StudentPortalAuthController;
 import com.mkstudio.portal.StudentPortalAuthService;
 import com.mkstudio.portal.StudentPortalController;
 import com.mkstudio.portal.StudentPortalService;
+import com.mkstudio.reminder.AdminReminderController;
+import com.mkstudio.reminder.ReminderService;
+import com.mkstudio.reminder.dto.ReminderRunSummaryResponse;
 import com.mkstudio.portal.dto.StudentBillingResponse;
 import com.mkstudio.portal.dto.StudentEvolutionResponse;
 import com.mkstudio.portal.dto.StudentLoginResponse;
@@ -124,7 +127,8 @@ import org.springframework.test.web.servlet.MockMvc;
         AdminWorkoutController.class,
         AdminEvolutionPhotoController.class,
         StudentPortalAuthController.class,
-        StudentPortalController.class
+        StudentPortalController.class,
+        AdminReminderController.class
 })
 @Import({
         SecurityConfig.class,
@@ -181,6 +185,9 @@ class SecurityWebMvcTest {
 
     @MockitoBean
     private PixKeyQrCodeService pixKeyQrCodeService;
+
+    @MockitoBean
+    private ReminderService reminderService;
 
     @Test
     void publicHealthEndpointIsAccessibleWithoutAuth() throws Exception {
@@ -1289,6 +1296,48 @@ class SecurityWebMvcTest {
                 .andExpect(status().isForbidden());
         mockMvc.perform(post("/api/admin/payments/{id}/pix", paymentId)
                         .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_STUDENT"))))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void remindersAndOptInEndpointsEnforceStrictRbac() throws Exception {
+        UUID studentId = UUID.randomUUID();
+        when(reminderService.listChurnRiskStudents(any())).thenReturn(List.of());
+        when(reminderService.listDispatches(any(), any(), eq(0), eq(20)))
+                .thenReturn(new PagedResponse<>(List.of(), 0, 20, 0, 0));
+        when(reminderService.runReminders(true))
+                .thenReturn(new ReminderRunSummaryResponse(true, LocalDate.now(), 1, 0, 0, 0, 0));
+
+        // churn-risk allows ADMIN and INSTRUCTOR, denies STUDENT
+        mockMvc.perform(get("/api/admin/reminders/churn-risk"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/admin/reminders/churn-risk")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_STUDENT"))))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/admin/reminders/churn-risk")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/admin/reminders/churn-risk")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk());
+
+        // dispatches, run, and communications-opt-in are ADMIN-only
+        mockMvc.perform(get("/api/admin/reminders/dispatches")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/admin/reminders/dispatches")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/admin/reminders/run?dryRun=true")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/admin/reminders/run?dryRun=true")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk());
+        mockMvc.perform(patch("/api/admin/students/{id}/communications-opt-in", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"optIn\":false}"))
                 .andExpect(status().isForbidden());
     }
 

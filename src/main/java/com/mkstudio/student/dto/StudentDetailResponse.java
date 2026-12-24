@@ -27,8 +27,47 @@ public record StudentDetailResponse(
         AnamnesisDetailResponse latestAnamnesis,
         String planName,
         Integer monthlyFeeCents,
-        Integer billingDueDay
+        Integer billingDueDay,
+        boolean communicationsOptIn
 ) {
+    public StudentDetailResponse(
+            UUID id,
+            String fullName,
+            LocalDate birthDate,
+            int age,
+            Gender gender,
+            String phone,
+            String email,
+            AddressResponse address,
+            EmergencyContactResponse emergencyContact,
+            StudentStatus status,
+            Instant createdAt,
+            Instant updatedAt,
+            AnamnesisDetailResponse latestAnamnesis,
+            String planName,
+            Integer monthlyFeeCents,
+            Integer billingDueDay
+    ) {
+        this(
+                id,
+                fullName,
+                birthDate,
+                age,
+                gender,
+                phone,
+                email,
+                address,
+                emergencyContact,
+                status,
+                createdAt,
+                updatedAt,
+                latestAnamnesis,
+                planName,
+                monthlyFeeCents,
+                billingDueDay,
+                true
+        );
+    }
     public record AddressResponse(
             String zipCode,
             String street,

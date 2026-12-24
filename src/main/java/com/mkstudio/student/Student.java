@@ -82,6 +82,12 @@ public class Student {
     @Column(name = "billing_due_day")
     private Short billingDueDay;
 
+    @Column(name = "communications_opt_in", nullable = false)
+    private boolean communicationsOptIn = true;
+
+    @Column(name = "communications_opt_in_updated_at")
+    private Instant communicationsOptInUpdatedAt;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -284,5 +290,21 @@ public class Student {
 
     public Instant getUpdatedAt() {
         return updatedAt;
+    }
+
+    public boolean isCommunicationsOptIn() {
+        return communicationsOptIn;
+    }
+
+    public void setCommunicationsOptIn(boolean communicationsOptIn) {
+        this.communicationsOptIn = communicationsOptIn;
+    }
+
+    public Instant getCommunicationsOptInUpdatedAt() {
+        return communicationsOptInUpdatedAt;
+    }
+
+    public void setCommunicationsOptInUpdatedAt(Instant communicationsOptInUpdatedAt) {
+        this.communicationsOptInUpdatedAt = communicationsOptInUpdatedAt;
     }
 }

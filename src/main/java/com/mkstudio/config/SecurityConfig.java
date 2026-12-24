@@ -177,7 +177,8 @@ public class SecurityConfig {
                                 "/api/admin/students/*/evolution-photos",
                                 "/api/admin/students/*/evolution-photos/*/content",
                                 "/api/admin/sessions",
-                                "/api/admin/sessions/students/*"
+                                "/api/admin/sessions/students/*",
+                                "/api/admin/reminders/churn-risk"
                         ).hasAnyAuthority("SCOPE_ADMIN", "SCOPE_INSTRUCTOR")
                         .requestMatchers(HttpMethod.POST,
                                 "/api/admin/students/*/training-notes",

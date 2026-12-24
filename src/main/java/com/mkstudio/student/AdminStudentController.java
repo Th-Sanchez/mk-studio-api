@@ -15,6 +15,7 @@ import com.mkstudio.student.dto.StudentListItemResponse;
 import com.mkstudio.student.dto.StudentPdfResult;
 import com.mkstudio.student.dto.StudentSummaryCountsResponse;
 import com.mkstudio.student.dto.UpdateAssessmentRequest;
+import com.mkstudio.student.dto.UpdateCommunicationsOptInRequest;
 import com.mkstudio.student.dto.UpdateStudentBillingPlanRequest;
 import com.mkstudio.student.dto.UpdateStudentRequest;
 import com.mkstudio.student.dto.UpdateStudentStatusRequest;
@@ -238,6 +239,24 @@ public class AdminStudentController {
                 null,
                 actor(authentication, httpRequest),
                 details
+        );
+        return updated;
+    }
+
+    @PatchMapping("/{id}/communications-opt-in")
+    public StudentDetailResponse updateCommunicationsOptIn(
+            @PathVariable UUID id,
+            @Valid @RequestBody UpdateCommunicationsOptInRequest request,
+            Authentication authentication,
+            HttpServletRequest httpRequest
+    ) {
+        StudentDetailResponse updated = studentService.updateCommunicationsOptIn(id, request.optIn());
+        auditLogService.record(
+                AuditAction.COMMUNICATIONS_OPT_IN_UPDATED,
+                id,
+                null,
+                actor(authentication, httpRequest),
+                "communicationsOptIn=" + request.optIn()
         );
         return updated;
     }

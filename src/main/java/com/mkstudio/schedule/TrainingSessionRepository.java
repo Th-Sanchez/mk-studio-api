@@ -2,6 +2,7 @@ package com.mkstudio.schedule;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -66,5 +67,32 @@ public interface TrainingSessionRepository extends JpaRepository<TrainingSession
     List<TrainingSession> findAllByRecurrenceGroupIdAndSessionDateGreaterThanEqualOrderBySessionDateAscStartTimeAsc(
             UUID recurrenceGroupId,
             LocalDate fromDate
+    );
+
+    @EntityGraph(attributePaths = "student")
+    List<TrainingSession> findAllBySessionDateAndStatusOrderByStartTimeAsc(
+            LocalDate sessionDate,
+            TrainingSessionStatus status
+    );
+
+    @Query("""
+            SELECT s.student.id, MAX(s.sessionDate)
+            FROM TrainingSession s
+            WHERE s.status = com.mkstudio.schedule.TrainingSessionStatus.COMPLETED
+              AND s.student.id IN :studentIds
+            GROUP BY s.student.id
+            """)
+    List<Object[]> findLatestCompletedSessionDateByStudentIds(@Param("studentIds") Collection<UUID> studentIds);
+
+    @Query("""
+            SELECT DISTINCT s.student.id
+            FROM TrainingSession s
+            WHERE s.status = com.mkstudio.schedule.TrainingSessionStatus.SCHEDULED
+              AND s.sessionDate >= :fromDate
+              AND s.student.id IN :studentIds
+            """)
+    List<UUID> findStudentIdsWithUpcomingSessions(
+            @Param("studentIds") Collection<UUID> studentIds,
+            @Param("fromDate") LocalDate fromDate
     );
 }
