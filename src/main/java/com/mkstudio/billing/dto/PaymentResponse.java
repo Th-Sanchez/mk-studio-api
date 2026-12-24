@@ -23,7 +23,10 @@ public record PaymentResponse(
         String notes,
         String createdByName,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        String pixTxid,
+        String pixCopyPaste,
+        String pixQrCodeDataUrl
 ) {
     public static PaymentResponse from(StudentPayment payment, LocalDate today) {
         boolean isOverdue = payment.getStatus() == PaymentStatus.PENDING
@@ -44,7 +47,10 @@ public record PaymentResponse(
                 payment.getNotes(),
                 payment.getCreatedByName(),
                 payment.getCreatedAt(),
-                payment.getUpdatedAt()
+                payment.getUpdatedAt(),
+                payment.getPixTxid(),
+                payment.getPixCopyPaste(),
+                payment.getPixQrCodeDataUrl()
         );
     }
 }

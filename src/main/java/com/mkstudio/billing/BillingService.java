@@ -7,6 +7,8 @@ import com.mkstudio.billing.dto.GenerateMonthlyBillingResponse;
 import com.mkstudio.billing.dto.MarkPaymentPaidRequest;
 import com.mkstudio.billing.dto.MonthlyBillingSummaryResponse;
 import com.mkstudio.billing.dto.PaymentResponse;
+import com.mkstudio.billing.pix.PixCodeResult;
+import com.mkstudio.billing.pix.PixKeyQrCodeService;
 import com.mkstudio.common.NormalizationUtils;
 import com.mkstudio.common.ResourceNotFoundException;
 import com.mkstudio.student.Student;
@@ -33,16 +35,31 @@ public class BillingService {
 
     private final StudentPaymentRepository paymentRepository;
     private final StudentRepository studentRepository;
+    private final PixKeyQrCodeService pixKeyQrCodeService;
     private final Clock clock;
 
     @Autowired
-    public BillingService(StudentPaymentRepository paymentRepository, StudentRepository studentRepository) {
-        this(paymentRepository, studentRepository, Clock.systemDefaultZone());
+    public BillingService(
+            StudentPaymentRepository paymentRepository,
+            StudentRepository studentRepository,
+            PixKeyQrCodeService pixKeyQrCodeService
+    ) {
+        this(paymentRepository, studentRepository, pixKeyQrCodeService, Clock.systemDefaultZone());
     }
 
     BillingService(StudentPaymentRepository paymentRepository, StudentRepository studentRepository, Clock clock) {
+        this(paymentRepository, studentRepository, PixKeyQrCodeService.localFallback(), clock);
+    }
+
+    BillingService(
+            StudentPaymentRepository paymentRepository,
+            StudentRepository studentRepository,
+            PixKeyQrCodeService pixKeyQrCodeService,
+            Clock clock
+    ) {
         this.paymentRepository = paymentRepository;
         this.studentRepository = studentRepository;
+        this.pixKeyQrCodeService = pixKeyQrCodeService;
         this.clock = clock;
     }
 
@@ -132,19 +149,21 @@ public class BillingService {
         }
 
         StudentPayment payment = new StudentPayment();
+        payment.setId(UUID.randomUUID());
         payment.setStudent(student);
         payment.setDescription(description);
         payment.setReferenceMonth(referenceMonth);
         payment.setAmountCents(request.amountCents());
         payment.setDueDate(request.dueDate());
         payment.setStatus(PaymentStatus.PENDING);
-        payment.setPaymentMethod(request.paymentMethod());
+        payment.setPaymentMethod(request.paymentMethod() != null ? request.paymentMethod() : PaymentMethod.PIX);
         payment.setNotes(NormalizationUtils.trimToNull(request.notes()));
         if (actor != null) {
             payment.setCreatedByUserId(actor.userId());
             payment.setCreatedByName(resolveActorDisplayName(actor));
         }
 
+        applyPixCharge(payment);
         return PaymentResponse.from(paymentRepository.save(payment), LocalDate.now(clock));
     }
 
@@ -219,14 +238,17 @@ public class BillingService {
             GenerateMonthlyBillingResponse.CandidateItem candidate = candidates.get(i);
             Student student = eligibleStudents.get(i);
             StudentPayment payment = new StudentPayment();
+            payment.setId(UUID.randomUUID());
             payment.setStudent(student);
             payment.setDescription(candidate.planName() + " — " + monthLabel);
             payment.setReferenceMonth(effectiveMonth);
             payment.setAmountCents(candidate.amountCents());
             payment.setDueDate(candidate.dueDate());
             payment.setStatus(PaymentStatus.PENDING);
+            payment.setPaymentMethod(PaymentMethod.PIX);
             payment.setCreatedByUserId(creatorId);
             payment.setCreatedByName(creatorName);
+            applyPixCharge(payment);
             toSave.add(payment);
         }
 
@@ -246,6 +268,22 @@ public class BillingService {
                 candidates,
                 saved
         );
+    }
+
+    @Transactional
+    public PaymentResponse issueOrRenewPix(UUID paymentId) {
+        StudentPayment payment = paymentRepository.findWithStudentById(paymentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Cobrança não encontrada."));
+
+        if (payment.getStatus() != PaymentStatus.PENDING) {
+            throw new IllegalArgumentException(
+                    "Só é possível emitir ou renovar Pix para cobranças pendentes."
+            );
+        }
+
+        payment.setPaymentMethod(PaymentMethod.PIX);
+        applyPixCharge(payment);
+        return PaymentResponse.from(paymentRepository.save(payment), LocalDate.now(clock));
     }
 
     @Transactional
@@ -292,6 +330,16 @@ public class BillingService {
         UUID studentId = payment.getStudent().getId();
         paymentRepository.delete(payment);
         return studentId;
+    }
+
+    private void applyPixCharge(StudentPayment payment) {
+        if (payment.getId() == null) {
+            payment.setId(UUID.randomUUID());
+        }
+        PixCodeResult code = pixKeyQrCodeService.generateForPayment(payment.getId(), payment.getAmountCents());
+        payment.setPixTxid(code.txid());
+        payment.setPixCopyPaste(code.copyPastePayload());
+        payment.setPixQrCodeDataUrl(code.qrCodeDataUrl());
     }
 
     private String normalizeReferenceMonth(String raw) {

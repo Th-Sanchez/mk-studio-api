@@ -101,9 +101,17 @@ class BillingServiceTest {
 
         assertThat(created.description()).isEqualTo("Mensalidade 3x");
         assertThat(created.status()).isEqualTo(PaymentStatus.PENDING);
+        assertThat(created.pixCopyPaste()).startsWith("000201");
+        assertThat(created.pixQrCodeDataUrl()).startsWith("data:image/svg+xml;base64,");
+        assertThat(created.pixTxid()).isNotBlank();
 
         StudentPayment entity = buildPayment(student, "Mensalidade 3x", 45000, LocalDate.of(2026, 12, 18), PaymentStatus.PENDING);
         when(paymentRepository.findWithStudentById(entity.getId())).thenReturn(Optional.of(entity));
+
+        PaymentResponse renewed = billingService.issueOrRenewPix(entity.getId());
+        assertThat(renewed.pixCopyPaste()).startsWith("000201");
+        assertThat(renewed.pixQrCodeDataUrl()).startsWith("data:image/svg+xml;base64,");
+        assertThat(renewed.pixTxid()).isNotBlank();
 
         PaymentResponse paid = billingService.markPaid(
                 entity.getId(),

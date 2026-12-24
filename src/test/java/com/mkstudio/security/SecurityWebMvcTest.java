@@ -30,6 +30,8 @@ import com.mkstudio.billing.PaymentMethod;
 import com.mkstudio.billing.PaymentStatus;
 import com.mkstudio.billing.dto.MonthlyBillingSummaryResponse;
 import com.mkstudio.billing.dto.PaymentResponse;
+import com.mkstudio.billing.pix.PixKeyQrCodeService;
+import com.mkstudio.billing.pix.StudioPixSettingsResponse;
 import com.mkstudio.auth.AccountLockedException;
 import com.mkstudio.auth.AuthController;
 import com.mkstudio.auth.AuthCookieService;
@@ -176,6 +178,9 @@ class SecurityWebMvcTest {
 
     @MockitoBean
     private StudentPortalService studentPortalService;
+
+    @MockitoBean
+    private PixKeyQrCodeService pixKeyQrCodeService;
 
     @Test
     void publicHealthEndpointIsAccessibleWithoutAuth() throws Exception {
@@ -843,7 +848,10 @@ class SecurityWebMvcTest {
                 null,
                 "Personal MK",
                 Instant.now(),
-                Instant.now()
+                Instant.now(),
+                "MKTEST",
+                "000201TEST",
+                "data:image/svg+xml;base64,AA=="
         );
         when(billingService.getMonthlyBilling(any(), any(), any()))
                 .thenReturn(new MonthlyBillingSummaryResponse("2026-12", 1, 1, 0, 0, 0, 35000, 35000, 0, 0, List.of(sample)));
@@ -1246,6 +1254,42 @@ class SecurityWebMvcTest {
                     .andExpect(status().isForbidden());
             mockMvc.perform(get(endpoint).with(studentAuth)).andExpect(status().isOk());
         }
+    }
+
+    @Test
+    void pixSettingsAndIssueEndpointsRequireAdminScope() throws Exception {
+        UUID paymentId = UUID.randomUUID();
+        when(pixKeyQrCodeService.getSettings()).thenReturn(new StudioPixSettingsResponse(
+                "pix@mkstudio.com.br", "EMAIL", "MK STUDIO", "PIRACAIA", ""
+        ));
+
+        mockMvc.perform(get("/api/admin/payments/pix-settings"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/admin/payments/pix-settings")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/admin/payments/pix-settings")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_STUDENT"))))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/admin/payments/pix-settings")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pixKey").value("pix@mkstudio.com.br"));
+
+        mockMvc.perform(put("/api/admin/payments/pix-settings")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pixKey\":\"x\",\"pixKeyType\":\"EMAIL\",\"recipientName\":\"MK\",\"city\":\"PIRACAIA\"}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/admin/payments/{id}/pix", paymentId))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/admin/payments/{id}/pix", paymentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/admin/payments/{id}/pix", paymentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_STUDENT"))))
+                .andExpect(status().isForbidden());
     }
 
     @Test

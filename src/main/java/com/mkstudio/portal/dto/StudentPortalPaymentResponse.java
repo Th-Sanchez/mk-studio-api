@@ -17,6 +17,7 @@ public record StudentPortalPaymentResponse(
         Instant paidAt,
         PaymentMethod paymentMethod,
         String receiptCode,
-        String pixPayload
+        String pixPayload,
+        String pixQrCodeDataUrl
 ) {
 }

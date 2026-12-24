@@ -6,6 +6,9 @@ import com.mkstudio.audit.AuditLogService;
 import com.mkstudio.billing.PaymentStatus;
 import com.mkstudio.billing.StudentPayment;
 import com.mkstudio.billing.StudentPaymentRepository;
+import com.mkstudio.billing.pix.PixKeyQrCodeService;
+import com.mkstudio.billing.pix.PixQrCodeRenderer;
+import com.mkstudio.billing.pix.StudioPixSettingsResponse;
 import com.mkstudio.common.ConflictException;
 import com.mkstudio.common.NormalizationUtils;
 import com.mkstudio.common.ResourceNotFoundException;
@@ -50,6 +53,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
@@ -71,8 +75,10 @@ public class StudentPortalService {
     private final AuditLogService auditLogService;
     private final int sessionNoticeHours;
     private final ZoneId zoneId;
-    private final StudentPixInfoResponse pixInfo;
+    private final PixKeyQrCodeService pixKeyQrCodeService;
+    private final StudentPixInfoResponse fallbackPixInfo;
 
+    @Autowired
     public StudentPortalService(
             StudentPortalPrincipalResolver principalResolver,
             WorkoutService workoutService,
@@ -83,13 +89,14 @@ public class StudentPortalService {
             StudentAnamnesisRepository anamnesisRepository,
             StudentPaymentRepository paymentRepository,
             AuditLogService auditLogService,
+            PixKeyQrCodeService pixKeyQrCodeService,
             @Value("${app.portal.session-notice-hours:12}") int sessionNoticeHours,
             @Value("${app.portal.timezone:America/Sao_Paulo}") String timezone,
             @Value("${app.portal.pix.key:pix@mkstudio.com.br}") String pixKey,
             @Value("${app.portal.pix.key-type:EMAIL}") String pixKeyType,
             @Value("${app.portal.pix.recipient-name:MK STUDIO PERSONAL TRAINING}") String pixRecipientName,
             @Value("${app.portal.pix.city:PIRACAIA}") String pixCity,
-            @Value("${app.portal.pix.instructions:Após realizar o Pix, aguarde a confirmação automática ou envie o comprovante ao estúdio.}") String pixInstructions
+            @Value("${app.portal.pix.instructions:Após realizar o Pix, envie o comprovante ao estúdio para confirmação.}") String pixInstructions
     ) {
         this.principalResolver = principalResolver;
         this.workoutService = workoutService;
@@ -100,14 +107,54 @@ public class StudentPortalService {
         this.anamnesisRepository = anamnesisRepository;
         this.paymentRepository = paymentRepository;
         this.auditLogService = auditLogService;
+        this.pixKeyQrCodeService = pixKeyQrCodeService;
         this.sessionNoticeHours = Math.max(0, sessionNoticeHours);
         this.zoneId = resolveZoneId(timezone);
-        this.pixInfo = new StudentPixInfoResponse(
+        this.fallbackPixInfo = new StudentPixInfoResponse(
                 pixKey == null ? "" : pixKey.trim(),
                 pixKeyType == null ? "EMAIL" : pixKeyType.trim().toUpperCase(Locale.ROOT),
                 pixRecipientName == null ? "MK STUDIO PERSONAL TRAINING" : pixRecipientName.trim(),
                 pixCity == null ? "PIRACAIA" : pixCity.trim(),
                 pixInstructions == null ? "" : pixInstructions.trim()
+        );
+    }
+
+    StudentPortalService(
+            StudentPortalPrincipalResolver principalResolver,
+            WorkoutService workoutService,
+            WorkoutPlanRepository workoutPlanRepository,
+            StudentWorkoutCompletionRepository workoutCompletionRepository,
+            TrainingSessionRepository trainingSessionRepository,
+            StudentSessionRequestRepository sessionRequestRepository,
+            StudentAnamnesisRepository anamnesisRepository,
+            StudentPaymentRepository paymentRepository,
+            AuditLogService auditLogService,
+            int sessionNoticeHours,
+            String timezone,
+            String pixKey,
+            String pixKeyType,
+            String pixRecipientName,
+            String pixCity,
+            String pixInstructions
+    ) {
+        this(
+                principalResolver,
+                workoutService,
+                workoutPlanRepository,
+                workoutCompletionRepository,
+                trainingSessionRepository,
+                sessionRequestRepository,
+                anamnesisRepository,
+                paymentRepository,
+                auditLogService,
+                null,
+                sessionNoticeHours,
+                timezone,
+                pixKey,
+                pixKeyType,
+                pixRecipientName,
+                pixCity,
+                pixInstructions
         );
     }
 
@@ -337,6 +384,7 @@ public class StudentPortalService {
         List<StudentPayment> payments = paymentRepository
                 .findAllByStudentIdOrderByDueDateDescCreatedAtDesc(student.getId());
 
+        StudentPixInfoResponse pixInfo = resolvePixInfo();
         LocalDate today = LocalDate.now(zoneId);
         int pendingCount = 0;
         int overdueCount = 0;
@@ -359,15 +407,25 @@ public class StudentPortalService {
             }
 
             String idCompact = payment.getId().toString().replace("-", "").toUpperCase(Locale.ROOT);
-            String pixPayload = isPending
-                    ? PixBrCodeGenerator.generate(
+            String pixPayload = null;
+            String pixQrCodeDataUrl = null;
+            if (isPending) {
+                if (payment.getPixCopyPaste() != null && !payment.getPixCopyPaste().isBlank()) {
+                    pixPayload = payment.getPixCopyPaste();
+                    pixQrCodeDataUrl = (payment.getPixQrCodeDataUrl() != null && !payment.getPixQrCodeDataUrl().isBlank())
+                            ? payment.getPixQrCodeDataUrl()
+                            : PixQrCodeRenderer.toSvgDataUrl(pixPayload);
+                } else {
+                    pixPayload = PixBrCodeGenerator.generate(
                             pixInfo.pixKey(),
                             pixInfo.recipientName(),
                             pixInfo.city(),
                             payment.getAmountCents(),
                             "MK" + idCompact.substring(0, Math.min(12, idCompact.length()))
-                    )
-                    : null;
+                    );
+                    pixQrCodeDataUrl = PixQrCodeRenderer.toSvgDataUrl(pixPayload);
+                }
+            }
 
             String receiptCode = payment.getStatus() == PaymentStatus.PAID
                     ? "MK-" + idCompact.substring(0, Math.min(8, idCompact.length()))
@@ -384,7 +442,8 @@ public class StudentPortalService {
                     payment.getPaidAt(),
                     payment.getPaymentMethod(),
                     receiptCode,
-                    pixPayload
+                    pixPayload,
+                    pixQrCodeDataUrl
             ));
         }
 
@@ -398,6 +457,20 @@ public class StudentPortalService {
                 paidCount,
                 pendingAmountCents,
                 mapped
+        );
+    }
+
+    private StudentPixInfoResponse resolvePixInfo() {
+        if (pixKeyQrCodeService == null) {
+            return fallbackPixInfo;
+        }
+        StudioPixSettingsResponse s = pixKeyQrCodeService.getSettings();
+        return new StudentPixInfoResponse(
+                s.pixKey(),
+                s.pixKeyType(),
+                s.recipientName(),
+                s.city(),
+                s.instructions()
         );
     }
 

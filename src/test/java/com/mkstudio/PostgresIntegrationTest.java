@@ -131,7 +131,7 @@ class PostgresIntegrationTest {
                 "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank",
                 String.class
         );
-        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "15", "16", "17", "18");
+        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "15", "16", "17", "18", "19");
 
         String token = loginAsAdmin("198.51.100.10");
         assertThat(token).isNotBlank();
@@ -2275,6 +2275,80 @@ class PostgresIntegrationTest {
                         org.hamcrest.Matchers.hasItem(containsString("br.gov.bcb.pix"))))
                 .andExpect(jsonPath("$.payments[?(@.status == 'PAID')].receiptCode").value(
                         org.hamcrest.Matchers.hasItem(containsString("MK-"))));
+    }
+
+    @Test
+    void studioPixSettingsAndQrCodeGenerationFlow() throws Exception {
+        PublicRegistrationResponse reg = studentService.register(
+                registrationRequest("Aluno Pix Chave", "11955550001", cleanMedicalHistory()),
+                "198.51.100.150",
+                "IntegrationTest"
+        );
+        studentService.updateStatus(reg.studentId(), StudentStatus.ACTIVE);
+        String adminBearer = loginAsAdmin("198.51.100.151");
+
+        // Admin configures the studio's own Pix key
+        mockMvc.perform(put("/api/admin/payments/pix-settings")
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "pixKey": "financeiro@mkstudio.com.br",
+                                  "pixKeyType": "EMAIL",
+                                  "recipientName": "MK STUDIO PERSONAL",
+                                  "city": "PIRACAIA",
+                                  "instructions": "Envie o comprovante pelo WhatsApp."
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pixKey").value("financeiro@mkstudio.com.br"));
+
+        // Creating a payment automatically generates EMVCo copy-paste + SVG QR Code using that key
+        mockMvc.perform(post("/api/admin/payments")
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "studentId": "%s",
+                                  "description": "Mensalidade Pix Chave",
+                                  "referenceMonth": "2026-12",
+                                  "amountCents": 39900,
+                                  "dueDate": "%s"
+                                }
+                                """.formatted(reg.studentId(), LocalDate.now().plusDays(7))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.pixCopyPaste").value(containsString("br.gov.bcb.pix")))
+                .andExpect(jsonPath("$.pixCopyPaste").value(containsString("financeiro@mkstudio.com.br")))
+                .andExpect(jsonPath("$.pixQrCodeDataUrl").value(containsString("data:image/svg+xml;base64,")));
+
+        // Student portal reflects the updated studio Pix key and generated QR Code
+        Student student = studentRepository.findById(reg.studentId()).orElseThrow();
+        StudentAuthChallenge challenge = new StudentAuthChallenge();
+        challenge.setId(UUID.randomUUID());
+        challenge.setStudent(student);
+        challenge.setChannel(StudentAuthChannel.WHATSAPP);
+        challenge.setOtpHash(StudentPortalAuthService.sha256Hex(challenge.getId() + ":334455"));
+        challenge.setMagicTokenHash(StudentPortalAuthService.sha256Hex("magic-pix-chave"));
+        challenge.setExpiresAt(Instant.now().plusSeconds(300));
+        studentAuthChallengeRepository.save(challenge);
+
+        MvcResult loginRes = mockMvc.perform(post("/api/student/auth/verify-otp")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.152");
+                            return req;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"identifier\":\"11955550001\",\"code\":\"334455\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String studentBearer = JsonPath.read(loginRes.getResponse().getContentAsString(), "$.accessToken");
+
+        mockMvc.perform(get("/api/student/billing")
+                        .header("Authorization", "Bearer " + studentBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pixInfo.pixKey").value("financeiro@mkstudio.com.br"))
+                .andExpect(jsonPath("$.payments[0].pixPayload").value(containsString("financeiro@mkstudio.com.br")))
+                .andExpect(jsonPath("$.payments[0].pixQrCodeDataUrl").value(containsString("data:image/svg+xml;base64,")));
     }
 
     private String loginAsAdmin(String remoteAddr) throws Exception {

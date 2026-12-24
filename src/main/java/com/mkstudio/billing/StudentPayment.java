@@ -50,6 +50,15 @@ public class StudentPayment {
     @Column(name = "paid_at")
     private Instant paidAt;
 
+    @Column(name = "pix_txid", length = 64)
+    private String pixTxid;
+
+    @Column(name = "pix_copy_paste", columnDefinition = "TEXT")
+    private String pixCopyPaste;
+
+    @Column(name = "pix_qr_code_data_url", columnDefinition = "TEXT")
+    private String pixQrCodeDataUrl;
+
     @Column(columnDefinition = "TEXT")
     private String notes;
 
@@ -184,5 +193,29 @@ public class StudentPayment {
 
     public Instant getUpdatedAt() {
         return updatedAt;
+    }
+
+    public String getPixTxid() {
+        return pixTxid;
+    }
+
+    public void setPixTxid(String pixTxid) {
+        this.pixTxid = pixTxid;
+    }
+
+    public String getPixCopyPaste() {
+        return pixCopyPaste;
+    }
+
+    public void setPixCopyPaste(String pixCopyPaste) {
+        this.pixCopyPaste = pixCopyPaste;
+    }
+
+    public String getPixQrCodeDataUrl() {
+        return pixQrCodeDataUrl;
+    }
+
+    public void setPixQrCodeDataUrl(String pixQrCodeDataUrl) {
+        this.pixQrCodeDataUrl = pixQrCodeDataUrl;
     }
 }

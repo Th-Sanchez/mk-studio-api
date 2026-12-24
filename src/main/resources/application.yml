@@ -115,7 +115,7 @@ app:
       key-type: ${APP_PIX_KEY_TYPE:EMAIL}
       recipient-name: ${APP_PIX_RECIPIENT_NAME:MK STUDIO PERSONAL TRAINING}
       city: ${APP_PIX_CITY:PIRACAIA}
-      instructions: ${APP_PIX_INSTRUCTIONS:Após realizar o Pix, aguarde a confirmação automática ou envie o comprovante ao estúdio.}
+      instructions: ${APP_PIX_INSTRUCTIONS:Após realizar o Pix, envie o comprovante ao estúdio para confirmação.}
   storage:
     photos:
       local-dir: ${APP_PHOTOS_STORAGE_DIR:${java.io.tmpdir}/mk-studio-private-photos}

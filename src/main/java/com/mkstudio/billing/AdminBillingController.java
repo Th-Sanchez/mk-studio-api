@@ -9,6 +9,9 @@ import com.mkstudio.billing.dto.GenerateMonthlyBillingResponse;
 import com.mkstudio.billing.dto.MarkPaymentPaidRequest;
 import com.mkstudio.billing.dto.MonthlyBillingSummaryResponse;
 import com.mkstudio.billing.dto.PaymentResponse;
+import com.mkstudio.billing.pix.PixKeyQrCodeService;
+import com.mkstudio.billing.pix.StudioPixSettingsRequest;
+import com.mkstudio.billing.pix.StudioPixSettingsResponse;
 import com.mkstudio.security.ClientIpResolver;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -21,6 +24,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -32,17 +36,32 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminBillingController {
 
     private final BillingService billingService;
+    private final PixKeyQrCodeService pixKeyQrCodeService;
     private final AuditLogService auditLogService;
     private final ClientIpResolver clientIpResolver;
 
     public AdminBillingController(
             BillingService billingService,
+            PixKeyQrCodeService pixKeyQrCodeService,
             AuditLogService auditLogService,
             ClientIpResolver clientIpResolver
     ) {
         this.billingService = billingService;
+        this.pixKeyQrCodeService = pixKeyQrCodeService;
         this.auditLogService = auditLogService;
         this.clientIpResolver = clientIpResolver;
+    }
+
+    @GetMapping("/pix-settings")
+    public StudioPixSettingsResponse getPixSettings() {
+        return pixKeyQrCodeService.getSettings();
+    }
+
+    @PutMapping("/pix-settings")
+    public StudioPixSettingsResponse updatePixSettings(
+            @Valid @RequestBody StudioPixSettingsRequest request
+    ) {
+        return pixKeyQrCodeService.updateSettings(request);
     }
 
     @GetMapping
@@ -103,6 +122,23 @@ public class AdminBillingController {
             }
         }
         return response;
+    }
+
+    @PostMapping("/{paymentId}/pix")
+    public PaymentResponse issuePix(
+            @PathVariable UUID paymentId,
+            Authentication authentication,
+            HttpServletRequest httpRequest
+    ) {
+        PaymentResponse updated = billingService.issueOrRenewPix(paymentId);
+        auditLogService.record(
+                AuditAction.PAYMENT_PIX_ISSUED,
+                updated.studentId(),
+                null,
+                actor(authentication, httpRequest),
+                "paymentId=" + paymentId + "; txid=" + updated.pixTxid()
+        );
+        return updated;
     }
 
     @PatchMapping("/{paymentId}/pay")
