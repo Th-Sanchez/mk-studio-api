@@ -14,6 +14,11 @@ public interface StudentPaymentRepository extends JpaRepository<StudentPayment, 
     @EntityGraph(attributePaths = "student")
     List<StudentPayment> findAllByReferenceMonthOrderByDueDateAscCreatedAtAsc(String referenceMonth);
 
+    List<StudentPayment> findAllByReferenceMonthBetweenOrderByReferenceMonthAsc(
+            String fromMonth,
+            String toMonth
+    );
+
     @EntityGraph(attributePaths = "student")
     List<StudentPayment> findAllByStudentIdOrderByDueDateDescCreatedAtDesc(UUID studentId);
 

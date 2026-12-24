@@ -68,6 +68,11 @@ import com.mkstudio.portal.dto.StudentPortalProfile;
 import com.mkstudio.portal.dto.StudentScheduleResponse;
 import com.mkstudio.portal.dto.StudentSessionResult;
 import com.mkstudio.portal.dto.StudentWorkoutsResponse;
+import com.mkstudio.report.AdminReportController;
+import com.mkstudio.report.ManagerialReportExportService;
+import com.mkstudio.report.ManagerialReportService;
+import com.mkstudio.report.dto.ManagerialReportResponse;
+import com.mkstudio.report.dto.ManagerialReportSummaryResponse;
 import jakarta.servlet.http.Cookie;
 import com.mkstudio.schedule.AdminTrainingSessionController;
 import com.mkstudio.schedule.SessionMutationScope;
@@ -134,7 +139,8 @@ import org.springframework.test.web.servlet.MockMvc;
         StudentPortalAuthController.class,
         StudentPortalController.class,
         AdminReminderController.class,
-        AdminStudentCreditsController.class
+        AdminStudentCreditsController.class,
+        AdminReportController.class
 })
 @Import({
         SecurityConfig.class,
@@ -197,6 +203,12 @@ class SecurityWebMvcTest {
 
     @MockitoBean
     private SessionCreditService sessionCreditService;
+
+    @MockitoBean
+    private ManagerialReportService managerialReportService;
+
+    @MockitoBean
+    private ManagerialReportExportService managerialReportExportService;
 
     @Test
     void publicHealthEndpointIsAccessibleWithoutAuth() throws Exception {
@@ -1455,6 +1467,36 @@ class SecurityWebMvcTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"delta\":1,\"reason\":\"Ajuste\"}"))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void reportsEndpointsAreAdminOnly() throws Exception {
+        ManagerialReportResponse report = new ManagerialReportResponse(
+                "2026-07",
+                "2026-12",
+                6,
+                Instant.now(),
+                new ManagerialReportSummaryResponse(100000, 75000, 25000, 10000, 75.0, 10.0, 5, 2, 1, 90.0, 10, 8, 80.0, "Segunda", "08:00–09:00"),
+                List.of(),
+                0,
+                List.of()
+        );
+        when(managerialReportService.buildReport(any(), any(), any())).thenReturn(report);
+        when(managerialReportExportService.toCsv(report)).thenReturn("csv".getBytes());
+        when(managerialReportExportService.toPdf(report)).thenReturn("%PDF-1.4".getBytes());
+
+        mockMvc.perform(get("/api/admin/reports/overview"))
+                .andExpect(status().isUnauthorized());
+
+        for (String endpoint : List.of("/api/admin/reports/overview", "/api/admin/reports/export.csv", "/api/admin/reports/export.pdf")) {
+            mockMvc.perform(get(endpoint)
+                            .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(get(endpoint)
+                            .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                    .andExpect(status().isOk());
+        }
     }
 
     private String mintSignedJwt(String scope) {

@@ -2620,6 +2620,112 @@ class PostgresIntegrationTest {
         }
     }
 
+    @Test
+    void managerialReportsOverviewAndExportsFlow() throws Exception {
+        String adminBearer = loginAsAdmin("198.51.100.221");
+
+        PublicRegistrationResponse activeStudent = studentService.register(
+                registrationRequest("Fernanda Relatório", "11955551191", cleanMedicalHistory()),
+                "198.51.100.222",
+                "IntegrationTest"
+        );
+        PublicRegistrationResponse inactiveStudent = studentService.register(
+                registrationRequest("Gustavo Churn", "11955551192", cleanMedicalHistory()),
+                "198.51.100.223",
+                "IntegrationTest"
+        );
+        studentService.updateStatus(inactiveStudent.studentId(), StudentStatus.INACTIVE);
+
+        LocalDate todaySp = LocalDate.now(ZoneId.of("America/Sao_Paulo"));
+        String currentMonth = java.time.YearMonth.from(todaySp).toString();
+
+        // Create PAID, OVERDUE and CANCELED payments
+        MvcResult paidRes = mockMvc.perform(post("/api/admin/payments")
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "studentId": "%s",
+                                  "description": "Mensalidade Paga",
+                                  "referenceMonth": "%s",
+                                  "amountCents": 35000,
+                                  "dueDate": "%s"
+                                }
+                                """.formatted(activeStudent.studentId(), currentMonth, todaySp)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String paidId = JsonPath.read(paidRes.getResponse().getContentAsString(), "$.id");
+        mockMvc.perform(patch("/api/admin/payments/{id}/pay", paidId)
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"paymentMethod\":\"PIX\"}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/admin/payments")
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "studentId": "%s",
+                                  "description": "Mensalidade Atrasada",
+                                  "referenceMonth": "%s",
+                                  "amountCents": 25000,
+                                  "dueDate": "%s"
+                                }
+                                """.formatted(activeStudent.studentId(), currentMonth, todaySp.minusDays(5))))
+                .andExpect(status().isCreated());
+
+        // Create COMPLETED session
+        MvcResult sessRes = mockMvc.perform(post("/api/admin/sessions")
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "studentId": "%s",
+                                  "sessionDate": "%s",
+                                  "startTime": "08:00",
+                                  "endTime": "09:00"
+                                }
+                                """.formatted(activeStudent.studentId(), todaySp)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String sessId = JsonPath.read(sessRes.getResponse().getContentAsString(), "$.id");
+        mockMvc.perform(patch("/api/admin/sessions/{id}/attendance", sessId)
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"COMPLETED\"}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/admin/reports/overview")
+                        .param("months", "6")
+                        .header("Authorization", "Bearer " + adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.monthsCount").value(6))
+                .andExpect(jsonPath("$.monthlySeries", hasSize(6)))
+                .andExpect(jsonPath("$.summary.totalReceivedCents").isNumber())
+                .andExpect(jsonPath("$.summary.totalOverdueCents").isNumber())
+                .andExpect(jsonPath("$.summary.completedSessionsInPeriod").isNumber())
+                .andExpect(jsonPath("$.occupancyHeatmap", hasSize(112))); // 7 days * 16 hours
+
+        MvcResult csvResult = mockMvc.perform(get("/api/admin/reports/export.csv")
+                        .param("months", "6")
+                        .header("Authorization", "Bearer " + adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CONTENT_TYPE, containsString("text/csv")))
+                .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION, containsString("relatorio-gerencial-")))
+                .andReturn();
+        assertThat(csvResult.getResponse().getContentAsString()).contains("MK STUDIO");
+
+        MvcResult pdfResult = mockMvc.perform(get("/api/admin/reports/export.pdf")
+                        .param("months", "6")
+                        .header("Authorization", "Bearer " + adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CONTENT_TYPE, containsString("application/pdf")))
+                .andReturn();
+        byte[] pdfBytes = pdfResult.getResponse().getContentAsByteArray();
+        assertThat(new String(pdfBytes, 0, 4, StandardCharsets.US_ASCII)).isEqualTo("%PDF");
+    }
+
     private String loginAsAdmin(String remoteAddr) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/auth/login")
                         .with(req -> {
