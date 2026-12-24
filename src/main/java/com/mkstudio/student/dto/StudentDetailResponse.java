@@ -74,8 +74,29 @@ public record StudentDetailResponse(
             BigDecimal muscleMassKg,
             String bloodPressure,
             Integer restingHeartRate,
-            String professionalNotes
+            String professionalNotes,
+            BodyPerimetryDto perimetry
     ) {
+        public AssessmentResponse(
+                BigDecimal weightKg,
+                BigDecimal heightCm,
+                BigDecimal bodyFatPercentage,
+                BigDecimal muscleMassKg,
+                String bloodPressure,
+                Integer restingHeartRate,
+                String professionalNotes
+        ) {
+            this(
+                    weightKg,
+                    heightCm,
+                    bodyFatPercentage,
+                    muscleMassKg,
+                    bloodPressure,
+                    restingHeartRate,
+                    professionalNotes,
+                    null
+            );
+        }
     }
 
     public record ConsentResponse(

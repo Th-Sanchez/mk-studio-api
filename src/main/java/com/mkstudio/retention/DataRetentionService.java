@@ -3,6 +3,7 @@ package com.mkstudio.retention;
 import com.mkstudio.audit.AuditAction;
 import com.mkstudio.audit.AuditActor;
 import com.mkstudio.audit.AuditLogService;
+import com.mkstudio.photo.EvolutionPhotoService;
 import com.mkstudio.retention.dto.RetentionCandidateResponse;
 import com.mkstudio.retention.dto.RetentionExecutionResponse;
 import com.mkstudio.retention.dto.RetentionPreviewResponse;
@@ -16,6 +17,7 @@ import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
@@ -35,6 +37,7 @@ public class DataRetentionService {
 
     private final StudentRepository studentRepository;
     private final AuditLogService auditLogService;
+    private final EvolutionPhotoService evolutionPhotoService;
     private final int inactiveDays;
     private final boolean autoPurgeEnabled;
     private final int batchSize;
@@ -44,6 +47,7 @@ public class DataRetentionService {
     public DataRetentionService(
             StudentRepository studentRepository,
             AuditLogService auditLogService,
+            ObjectProvider<EvolutionPhotoService> evolutionPhotoServiceProvider,
             @Value("${app.retention.inactive-days:730}") int inactiveDays,
             @Value("${app.retention.auto-purge-enabled:false}") boolean autoPurgeEnabled,
             @Value("${app.retention.batch-size:100}") int batchSize
@@ -51,6 +55,7 @@ public class DataRetentionService {
         this(
                 studentRepository,
                 auditLogService,
+                evolutionPhotoServiceProvider != null ? evolutionPhotoServiceProvider.getIfAvailable() : null,
                 inactiveDays,
                 autoPurgeEnabled,
                 batchSize,
@@ -66,6 +71,18 @@ public class DataRetentionService {
             int batchSize,
             Clock clock
     ) {
+        this(studentRepository, auditLogService, null, inactiveDays, autoPurgeEnabled, batchSize, clock);
+    }
+
+    DataRetentionService(
+            StudentRepository studentRepository,
+            AuditLogService auditLogService,
+            EvolutionPhotoService evolutionPhotoService,
+            int inactiveDays,
+            boolean autoPurgeEnabled,
+            int batchSize,
+            Clock clock
+    ) {
         if (inactiveDays < 1) {
             throw new IllegalArgumentException(
                     "app.retention.inactive-days deve ser maior ou igual a 1."
@@ -73,6 +90,7 @@ public class DataRetentionService {
         }
         this.studentRepository = studentRepository;
         this.auditLogService = auditLogService;
+        this.evolutionPhotoService = evolutionPhotoService;
         this.inactiveDays = inactiveDays;
         this.autoPurgeEnabled = autoPurgeEnabled;
         this.batchSize = Math.min(MAX_BATCH_SIZE, Math.max(MIN_BATCH_SIZE, batchSize));
@@ -145,6 +163,9 @@ public class DataRetentionService {
         AuditActor effectiveActor = actor != null ? actor : AuditActor.system(SYSTEM_ACTOR_NAME);
 
         for (Student student : batch) {
+            if (evolutionPhotoService != null) {
+                evolutionPhotoService.deleteAllForStudent(student.getId());
+            }
             studentRepository.delete(student);
             String details = "reason=inactive_retention_policy; inactiveDays="
                     + inactiveDays

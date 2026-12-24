@@ -141,6 +141,8 @@ public class SecurityConfig {
                                 "/api/admin/students/*/training-notes",
                                 "/api/admin/students/*/workouts",
                                 "/api/admin/students/*/workouts/*/exercises/*/logs",
+                                "/api/admin/students/*/evolution-photos",
+                                "/api/admin/students/*/evolution-photos/*/content",
                                 "/api/admin/sessions",
                                 "/api/admin/sessions/students/*"
                         ).hasAnyAuthority("SCOPE_ADMIN", "SCOPE_INSTRUCTOR")
@@ -148,7 +150,8 @@ public class SecurityConfig {
                                 "/api/admin/students/*/training-notes",
                                 "/api/admin/students/*/workouts",
                                 "/api/admin/students/*/workouts/*/duplicate",
-                                "/api/admin/students/*/workouts/*/exercises/*/logs"
+                                "/api/admin/students/*/workouts/*/exercises/*/logs",
+                                "/api/admin/students/*/evolution-photos"
                         ).hasAnyAuthority("SCOPE_ADMIN", "SCOPE_INSTRUCTOR")
                         .requestMatchers(HttpMethod.PUT,
                                 "/api/admin/students/*/training-notes/*",

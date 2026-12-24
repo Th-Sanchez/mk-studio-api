@@ -1,6 +1,7 @@
 package com.mkstudio.student.dto;
 
 import com.mkstudio.student.PrimaryGoal;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
@@ -51,6 +52,41 @@ public record CreateReassessmentRequest(
 
         @Min(value = 1, message = "A frequência semanal pretendida deve ser entre 1 e 7.")
         @Max(value = 7, message = "A frequência semanal pretendida deve ser entre 1 e 7.")
-        Integer intendedWeeklyFrequency
+        Integer intendedWeeklyFrequency,
+
+        @Valid
+        BodyPerimetryDto perimetry
 ) {
+    public CreateReassessmentRequest(
+            BigDecimal weightKg,
+            BigDecimal heightCm,
+            BigDecimal bodyFatPercentage,
+            BigDecimal muscleMassKg,
+            String bloodPressure,
+            Integer restingHeartRate,
+            String professionalNotes,
+            PrimaryGoal primaryGoal,
+            String primaryGoalOther,
+            String secondaryGoal,
+            String focusBodyArea,
+            String weeklyAvailability,
+            Integer intendedWeeklyFrequency
+    ) {
+        this(
+                weightKg,
+                heightCm,
+                bodyFatPercentage,
+                muscleMassKg,
+                bloodPressure,
+                restingHeartRate,
+                professionalNotes,
+                primaryGoal,
+                primaryGoalOther,
+                secondaryGoal,
+                focusBodyArea,
+                weeklyAvailability,
+                intendedWeeklyFrequency,
+                null
+        );
+    }
 }

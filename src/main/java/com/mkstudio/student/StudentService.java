@@ -4,7 +4,9 @@ import com.mkstudio.common.ConflictException;
 import com.mkstudio.common.NormalizationUtils;
 import com.mkstudio.common.ResourceNotFoundException;
 import com.mkstudio.notification.StudentRegisteredEvent;
+import com.mkstudio.photo.EvolutionPhotoService;
 import com.mkstudio.student.dto.AnamnesisHistoryItemResponse;
+import com.mkstudio.student.dto.BodyPerimetryDto;
 import com.mkstudio.student.dto.CreateReassessmentRequest;
 import com.mkstudio.student.dto.PagedResponse;
 import com.mkstudio.student.dto.PublicRegistrationRequest;
@@ -45,6 +47,7 @@ public class StudentService {
     private final StudentPdfService studentPdfService;
     private final StudentTrainingNoteRepository trainingNoteRepository;
     private final ApplicationEventPublisher eventPublisher;
+    private final EvolutionPhotoService evolutionPhotoService;
 
     public StudentService(
             StudentRepository studentRepository,
@@ -56,7 +59,8 @@ public class StudentService {
                 anamnesisRepository,
                 studentPdfService,
                 (StudentTrainingNoteRepository) null,
-                (ApplicationEventPublisher) null
+                (ApplicationEventPublisher) null,
+                (EvolutionPhotoService) null
         );
     }
 
@@ -66,14 +70,16 @@ public class StudentService {
             StudentAnamnesisRepository anamnesisRepository,
             StudentPdfService studentPdfService,
             ObjectProvider<StudentTrainingNoteRepository> trainingNoteRepositoryProvider,
-            ObjectProvider<ApplicationEventPublisher> eventPublisherProvider
+            ObjectProvider<ApplicationEventPublisher> eventPublisherProvider,
+            ObjectProvider<EvolutionPhotoService> evolutionPhotoServiceProvider
     ) {
         this(
                 studentRepository,
                 anamnesisRepository,
                 studentPdfService,
                 trainingNoteRepositoryProvider != null ? trainingNoteRepositoryProvider.getIfAvailable() : null,
-                eventPublisherProvider != null ? eventPublisherProvider.getIfAvailable() : null
+                eventPublisherProvider != null ? eventPublisherProvider.getIfAvailable() : null,
+                evolutionPhotoServiceProvider != null ? evolutionPhotoServiceProvider.getIfAvailable() : null
         );
     }
 
@@ -84,11 +90,30 @@ public class StudentService {
             StudentTrainingNoteRepository trainingNoteRepository,
             ApplicationEventPublisher eventPublisher
     ) {
+        this(
+                studentRepository,
+                anamnesisRepository,
+                studentPdfService,
+                trainingNoteRepository,
+                eventPublisher,
+                null
+        );
+    }
+
+    StudentService(
+            StudentRepository studentRepository,
+            StudentAnamnesisRepository anamnesisRepository,
+            StudentPdfService studentPdfService,
+            StudentTrainingNoteRepository trainingNoteRepository,
+            ApplicationEventPublisher eventPublisher,
+            EvolutionPhotoService evolutionPhotoService
+    ) {
         this.studentRepository = studentRepository;
         this.anamnesisRepository = anamnesisRepository;
         this.studentPdfService = studentPdfService;
         this.trainingNoteRepository = trainingNoteRepository;
         this.eventPublisher = eventPublisher;
+        this.evolutionPhotoService = evolutionPhotoService;
     }
 
     @Transactional
@@ -308,7 +333,8 @@ public class StudentService {
                 || request.muscleMassKg() != null
                 || bloodPressure != null
                 || request.restingHeartRate() != null
-                || professionalNotes != null;
+                || professionalNotes != null
+                || (request.perimetry() != null && request.perimetry().hasAnyValue());
         if (!hasAnyMetric) {
             throw new IllegalArgumentException(
                     "Informe ao menos uma métrica física ou observação para registrar a reavaliação."
@@ -362,6 +388,7 @@ public class StudentService {
                 request.restingHeartRate() == null ? null : request.restingHeartRate().shortValue()
         );
         reassessment.setProfessionalNotes(professionalNotes);
+        applyPerimetry(reassessment, request.perimetry());
 
         reassessment.setHasHealthAlerts(latest.isHasHealthAlerts());
         reassessment.setHealthAlertsCount(latest.getHealthAlertsCount());
@@ -494,6 +521,7 @@ public class StudentService {
                 request.restingHeartRate() == null ? null : request.restingHeartRate().shortValue()
         );
         anamnesis.setProfessionalNotes(NormalizationUtils.trimToNull(request.professionalNotes()));
+        applyPerimetry(anamnesis, request.perimetry());
 
         StudentAnamnesis saved = anamnesisRepository.save(anamnesis);
         return toDetailResponse(student, saved);
@@ -551,6 +579,9 @@ public class StudentService {
     public void deleteStudent(UUID studentId) {
         if (!studentRepository.existsById(studentId)) {
             throw new ResourceNotFoundException("Aluno não encontrado.");
+        }
+        if (evolutionPhotoService != null) {
+            evolutionPhotoService.deleteAllForStudent(studentId);
         }
         studentRepository.deleteById(studentId);
     }
@@ -684,6 +715,17 @@ public class StudentService {
     }
 
     private StudentDetailResponse.AssessmentResponse toAssessmentResponse(StudentAnamnesis anamnesis) {
+        BodyPerimetryDto perimetry = new BodyPerimetryDto(
+                anamnesis.getChestCm(),
+                anamnesis.getWaistCm(),
+                anamnesis.getAbdomenCm(),
+                anamnesis.getHipCm(),
+                anamnesis.getRightArmCm(),
+                anamnesis.getLeftArmCm(),
+                anamnesis.getRightThighCm(),
+                anamnesis.getLeftThighCm(),
+                anamnesis.getCalfCm()
+        );
         return new StudentDetailResponse.AssessmentResponse(
                 anamnesis.getWeightKg(),
                 anamnesis.getHeightCm(),
@@ -691,8 +733,24 @@ public class StudentService {
                 anamnesis.getMuscleMassKg(),
                 anamnesis.getBloodPressure(),
                 anamnesis.getRestingHeartRate() == null ? null : anamnesis.getRestingHeartRate().intValue(),
-                anamnesis.getProfessionalNotes()
+                anamnesis.getProfessionalNotes(),
+                perimetry.hasAnyValue() ? perimetry : null
         );
+    }
+
+    private static void applyPerimetry(StudentAnamnesis anamnesis, BodyPerimetryDto perimetry) {
+        if (perimetry == null) {
+            return;
+        }
+        anamnesis.setChestCm(perimetry.chestCm());
+        anamnesis.setWaistCm(perimetry.waistCm());
+        anamnesis.setAbdomenCm(perimetry.abdomenCm());
+        anamnesis.setHipCm(perimetry.hipCm());
+        anamnesis.setRightArmCm(perimetry.rightArmCm());
+        anamnesis.setLeftArmCm(perimetry.leftArmCm());
+        anamnesis.setRightThighCm(perimetry.rightThighCm());
+        anamnesis.setLeftThighCm(perimetry.leftThighCm());
+        anamnesis.setCalfCm(perimetry.calfCm());
     }
 
     private String validateAndNormalizePhone(String rawPhone, String fieldLabel) {

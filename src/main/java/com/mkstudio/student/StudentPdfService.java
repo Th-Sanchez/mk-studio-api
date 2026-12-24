@@ -400,6 +400,28 @@ public class StudentPdfService {
                 3
         );
         document.add(table);
+
+        boolean hasPerimetry = anamnesis.getChestCm() != null
+                || anamnesis.getWaistCm() != null
+                || anamnesis.getAbdomenCm() != null
+                || anamnesis.getHipCm() != null
+                || anamnesis.getRightArmCm() != null
+                || anamnesis.getLeftArmCm() != null
+                || anamnesis.getRightThighCm() != null
+                || anamnesis.getLeftThighCm() != null
+                || anamnesis.getCalfCm() != null;
+        if (hasPerimetry) {
+            addSubTitle(document, "Perimetria corporal (cm)");
+            PdfPTable periTable = createKeyValueGrid(3);
+            addGridCell(periTable, "Tórax", formatDecimal(anamnesis.getChestCm(), " cm"));
+            addGridCell(periTable, "Cintura", formatDecimal(anamnesis.getWaistCm(), " cm"));
+            addGridCell(periTable, "Abdômen", formatDecimal(anamnesis.getAbdomenCm(), " cm"));
+            addGridCell(periTable, "Quadril", formatDecimal(anamnesis.getHipCm(), " cm"));
+            addGridCell(periTable, "Braço D / E", formatDecimal(anamnesis.getRightArmCm(), " cm") + " / " + formatDecimal(anamnesis.getLeftArmCm(), " cm"));
+            addGridCell(periTable, "Coxa D / E", formatDecimal(anamnesis.getRightThighCm(), " cm") + " / " + formatDecimal(anamnesis.getLeftThighCm(), " cm"));
+            addSpanningGridCell(periTable, "Panturrilha", formatDecimal(anamnesis.getCalfCm(), " cm"), 3);
+            document.add(periTable);
+        }
     }
 
     private void addConsentAndSignatureSection(Document document, StudentAnamnesis anamnesis) throws DocumentException {

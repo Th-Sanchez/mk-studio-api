@@ -12,6 +12,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -41,6 +42,10 @@ import com.mkstudio.common.GlobalExceptionHandler;
 import com.mkstudio.config.SecurityConfig;
 import com.mkstudio.health.HealthController;
 import com.mkstudio.observability.RequestIdFilter;
+import com.mkstudio.photo.AdminEvolutionPhotoController;
+import com.mkstudio.photo.EvolutionPhotoAngle;
+import com.mkstudio.photo.EvolutionPhotoService;
+import com.mkstudio.photo.dto.EvolutionPhotoResponse;
 import jakarta.servlet.http.Cookie;
 import com.mkstudio.schedule.AdminTrainingSessionController;
 import com.mkstudio.schedule.SessionMutationScope;
@@ -101,7 +106,8 @@ import org.springframework.test.web.servlet.MockMvc;
         AdminUserController.class,
         AdminTrainingSessionController.class,
         AdminBillingController.class,
-        AdminWorkoutController.class
+        AdminWorkoutController.class,
+        AdminEvolutionPhotoController.class
 })
 @Import({
         SecurityConfig.class,
@@ -142,6 +148,9 @@ class SecurityWebMvcTest {
 
     @MockitoBean
     private WorkoutService workoutService;
+
+    @MockitoBean
+    private EvolutionPhotoService evolutionPhotoService;
 
     @Test
     void publicHealthEndpointIsAccessibleWithoutAuth() throws Exception {
@@ -1019,6 +1028,52 @@ class SecurityWebMvcTest {
 
         mockMvc.perform(delete("/api/admin/students/{id}/workouts/{planId}/exercises/{exId}/logs/{logId}",
                         studentId, planId, exerciseId, logId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void evolutionPhotoEndpointsAllowInstructorReadUploadButRestrictDeleteToAdmin() throws Exception {
+        UUID studentId = UUID.randomUUID();
+        UUID photoId = UUID.randomUUID();
+        EvolutionPhotoResponse stub = new EvolutionPhotoResponse(
+                photoId, studentId, LocalDate.of(2026, 12, 23), EvolutionPhotoAngle.FRONT,
+                null, "image/png", 12, "Camila", Instant.now(),
+                "/admin/students/" + studentId + "/evolution-photos/" + photoId + "/content?expires=9999999999&sig=ok",
+                Instant.now().plusSeconds(300)
+        );
+        when(evolutionPhotoService.list(studentId)).thenReturn(List.of(stub));
+        when(evolutionPhotoService.upload(eq(studentId), any(), any(), any(), any(), any())).thenReturn(stub);
+        when(evolutionPhotoService.loadSignedContent(eq(studentId), eq(photoId), eq(9999999999L), eq("ok"), any()))
+                .thenReturn(new EvolutionPhotoService.PhotoContentResult(new byte[]{1, 2, 3}, "image/png"));
+
+        mockMvc.perform(get("/api/admin/students/{id}/evolution-photos", studentId))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/admin/students/{id}/evolution-photos", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].angle").value("FRONT"));
+
+        mockMvc.perform(multipart("/api/admin/students/{id}/evolution-photos", studentId)
+                        .file("file", new byte[]{1, 2, 3})
+                        .param("takenDate", "2026-12-23")
+                        .param("angle", "FRONT")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(get("/api/admin/students/{id}/evolution-photos/{photoId}/content", studentId, photoId)
+                        .param("expires", "9999999999")
+                        .param("sig", "ok")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsString("no-store")));
+
+        mockMvc.perform(delete("/api/admin/students/{id}/evolution-photos/{photoId}", studentId, photoId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(delete("/api/admin/students/{id}/evolution-photos/{photoId}", studentId, photoId)
                         .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
                 .andExpect(status().isNoContent());
     }

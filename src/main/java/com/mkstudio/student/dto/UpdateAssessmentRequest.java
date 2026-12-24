@@ -1,5 +1,6 @@
 package com.mkstudio.student.dto;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
@@ -32,6 +33,29 @@ public record UpdateAssessmentRequest(
         Integer restingHeartRate,
 
         @Size(max = 5000, message = "As observações do profissional devem ter no máximo 5000 caracteres.")
-        String professionalNotes
+        String professionalNotes,
+
+        @Valid
+        BodyPerimetryDto perimetry
 ) {
+    public UpdateAssessmentRequest(
+            BigDecimal weightKg,
+            BigDecimal heightCm,
+            BigDecimal bodyFatPercentage,
+            BigDecimal muscleMassKg,
+            String bloodPressure,
+            Integer restingHeartRate,
+            String professionalNotes
+    ) {
+        this(
+                weightKg,
+                heightCm,
+                bodyFatPercentage,
+                muscleMassKg,
+                bloodPressure,
+                restingHeartRate,
+                professionalNotes,
+                null
+        );
+    }
 }

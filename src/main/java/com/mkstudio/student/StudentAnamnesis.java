@@ -78,6 +78,33 @@ public class StudentAnamnesis {
     @Column(name = "resting_heart_rate")
     private Short restingHeartRate;
 
+    @Column(name = "chest_cm", precision = 5, scale = 2)
+    private BigDecimal chestCm;
+
+    @Column(name = "waist_cm", precision = 5, scale = 2)
+    private BigDecimal waistCm;
+
+    @Column(name = "abdomen_cm", precision = 5, scale = 2)
+    private BigDecimal abdomenCm;
+
+    @Column(name = "hip_cm", precision = 5, scale = 2)
+    private BigDecimal hipCm;
+
+    @Column(name = "right_arm_cm", precision = 5, scale = 2)
+    private BigDecimal rightArmCm;
+
+    @Column(name = "left_arm_cm", precision = 5, scale = 2)
+    private BigDecimal leftArmCm;
+
+    @Column(name = "right_thigh_cm", precision = 5, scale = 2)
+    private BigDecimal rightThighCm;
+
+    @Column(name = "left_thigh_cm", precision = 5, scale = 2)
+    private BigDecimal leftThighCm;
+
+    @Column(name = "calf_cm", precision = 5, scale = 2)
+    private BigDecimal calfCm;
+
     @Column(name = "professional_notes", columnDefinition = "TEXT")
     private String professionalNotes;
 
@@ -260,6 +287,78 @@ public class StudentAnamnesis {
 
     public void setRestingHeartRate(Short restingHeartRate) {
         this.restingHeartRate = restingHeartRate;
+    }
+
+    public BigDecimal getChestCm() {
+        return chestCm;
+    }
+
+    public void setChestCm(BigDecimal chestCm) {
+        this.chestCm = chestCm;
+    }
+
+    public BigDecimal getWaistCm() {
+        return waistCm;
+    }
+
+    public void setWaistCm(BigDecimal waistCm) {
+        this.waistCm = waistCm;
+    }
+
+    public BigDecimal getAbdomenCm() {
+        return abdomenCm;
+    }
+
+    public void setAbdomenCm(BigDecimal abdomenCm) {
+        this.abdomenCm = abdomenCm;
+    }
+
+    public BigDecimal getHipCm() {
+        return hipCm;
+    }
+
+    public void setHipCm(BigDecimal hipCm) {
+        this.hipCm = hipCm;
+    }
+
+    public BigDecimal getRightArmCm() {
+        return rightArmCm;
+    }
+
+    public void setRightArmCm(BigDecimal rightArmCm) {
+        this.rightArmCm = rightArmCm;
+    }
+
+    public BigDecimal getLeftArmCm() {
+        return leftArmCm;
+    }
+
+    public void setLeftArmCm(BigDecimal leftArmCm) {
+        this.leftArmCm = leftArmCm;
+    }
+
+    public BigDecimal getRightThighCm() {
+        return rightThighCm;
+    }
+
+    public void setRightThighCm(BigDecimal rightThighCm) {
+        this.rightThighCm = rightThighCm;
+    }
+
+    public BigDecimal getLeftThighCm() {
+        return leftThighCm;
+    }
+
+    public void setLeftThighCm(BigDecimal leftThighCm) {
+        this.leftThighCm = leftThighCm;
+    }
+
+    public BigDecimal getCalfCm() {
+        return calfCm;
+    }
+
+    public void setCalfCm(BigDecimal calfCm) {
+        this.calfCm = calfCm;
     }
 
     public String getProfessionalNotes() {

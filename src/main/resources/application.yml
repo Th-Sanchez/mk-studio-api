@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: mk-studio-api
+  servlet:
+    multipart:
+      max-file-size: 6MB
+      max-request-size: 7MB
   threads:
     virtual:
       enabled: true
@@ -84,6 +88,10 @@ app:
     auto-purge-enabled: ${APP_RETENTION_AUTO_PURGE_ENABLED:false}
     cron: ${APP_RETENTION_CRON:0 0 3 * * *}
     batch-size: ${APP_RETENTION_BATCH_SIZE:100}
+  storage:
+    photos:
+      local-dir: ${APP_PHOTOS_STORAGE_DIR:${java.io.tmpdir}/mk-studio-private-photos}
+      signed-url-ttl-seconds: ${APP_PHOTOS_SIGNED_URL_TTL_SECONDS:300}
   sentry:
     dsn: ${SENTRY_DSN:}
     environment: ${SENTRY_ENVIRONMENT:dev}

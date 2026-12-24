@@ -6,6 +6,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -59,6 +60,7 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
@@ -1685,6 +1687,112 @@ class PostgresIntegrationTest {
         );
         assertThat(remainingPlans).isZero();
         assertThat(remainingLogs).isZero();
+    }
+
+    @Test
+    void perimetryAndEvolutionPhotosLgpdFlow() throws Exception {
+        PublicRegistrationResponse registered = studentService.register(
+                registrationRequest("Camila Perimetria", "11933332222", cleanMedicalHistory()),
+                "198.51.100.95",
+                "IntegrationTest"
+        );
+        UUID studentId = registered.studentId();
+        String token = loginAsAdmin("198.51.100.96");
+
+        // Reassessment with perimetry only (valid!)
+        mockMvc.perform(post("/api/admin/students/{id}/anamnesis", studentId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "perimetry": {
+                                    "chestCm": 92.5,
+                                    "waistCm": 70.0,
+                                    "hipCm": 98.0
+                                  }
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.latestAnamnesis.physicalAssessment.perimetry.waistCm").value(70.0))
+                .andExpect(jsonPath("$.latestAnamnesis.physicalAssessment.perimetry.hipCm").value(98.0));
+
+        // JSON export includes perimetry
+        mockMvc.perform(get("/api/admin/students/{id}/export", studentId)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.anamneses[0].physicalAssessment.perimetry.chestCm").value(92.5));
+
+        // Upload valid PNG evolution photo
+        byte[] validPng = new byte[]{
+                (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+                0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52
+        };
+        MockMultipartFile file = new MockMultipartFile("file", "frente.png", "image/png", validPng);
+        MvcResult uploadResult = mockMvc.perform(multipart("/api/admin/students/{id}/evolution-photos", studentId)
+                        .file(file)
+                        .param("takenDate", "2026-12-23")
+                        .param("angle", "FRONT")
+                        .param("notes", "Foto inicial")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.contentType").value("image/png"))
+                .andExpect(jsonPath("$.signedUrl").isNotEmpty())
+                .andReturn();
+
+        String photoId = JsonPath.read(uploadResult.getResponse().getContentAsString(), "$.id");
+        String signedUrl = JsonPath.read(uploadResult.getResponse().getContentAsString(), "$.signedUrl");
+        String storageKey = jdbcTemplate.queryForObject(
+                "SELECT storage_key FROM student_evolution_photos WHERE id = ?",
+                String.class,
+                UUID.fromString(photoId)
+        );
+
+        // Fetch via signed URL -> 200 with private no-store cache headers
+        mockMvc.perform(get("/api" + signedUrl)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, containsString("no-store")))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"));
+
+        // Invalid signature -> 403
+        mockMvc.perform(get("/api/admin/students/{id}/evolution-photos/{photoId}/content", studentId, photoId)
+                        .param("expires", "9999999999")
+                        .param("sig", "tampered")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isForbidden());
+
+        // Audit logs recorded for upload and view
+        mockMvc.perform(get("/api/admin/audit-logs")
+                        .param("studentId", studentId.toString())
+                        .param("action", "EVOLUTION_PHOTO_VIEWED")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1));
+
+        // LGPD retention purge removes both DB row and physical file
+        studentService.updateStatus(studentId, StudentStatus.INACTIVE);
+        jdbcTemplate.update(
+                "UPDATE students SET inactivated_at = NOW() - INTERVAL '800 days' WHERE id = ?",
+                studentId
+        );
+        mockMvc.perform(post("/api/admin/retention/execute")
+                        .param("dryRun", "false")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.purgedCount").value(1));
+
+        Integer remainingPhotos = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM student_evolution_photos WHERE student_id = ?",
+                Integer.class,
+                studentId
+        );
+        assertThat(remainingPhotos).isZero();
+        java.nio.file.Path photoFile = java.nio.file.Path.of(
+                System.getProperty("java.io.tmpdir"),
+                "mk-studio-private-photos",
+                storageKey
+        );
+        assertThat(java.nio.file.Files.exists(photoFile)).isFalse();
     }
 
     private String loginAsAdmin(String remoteAddr) throws Exception {
