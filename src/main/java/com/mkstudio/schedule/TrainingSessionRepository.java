@@ -24,6 +24,8 @@ public interface TrainingSessionRepository extends JpaRepository<TrainingSession
     @EntityGraph(attributePaths = "student")
     Optional<TrainingSession> findWithStudentById(UUID id);
 
+    Optional<TrainingSession> findByIdAndStudentId(UUID id, UUID studentId);
+
     @Query("""
             SELECT COUNT(s) > 0
             FROM TrainingSession s

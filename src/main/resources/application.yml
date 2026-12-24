@@ -107,6 +107,15 @@ app:
     batch-size: ${APP_RETENTION_BATCH_SIZE:100}
   assessment:
     reassessment-due-days: ${APP_REASSESSMENT_DUE_DAYS:60}
+  portal:
+    session-notice-hours: ${APP_PORTAL_SESSION_NOTICE_HOURS:12}
+    timezone: ${APP_PORTAL_TIMEZONE:America/Sao_Paulo}
+    pix:
+      key: ${APP_PIX_KEY:pix@mkstudio.com.br}
+      key-type: ${APP_PIX_KEY_TYPE:EMAIL}
+      recipient-name: ${APP_PIX_RECIPIENT_NAME:MK STUDIO PERSONAL TRAINING}
+      city: ${APP_PIX_CITY:PIRACAIA}
+      instructions: ${APP_PIX_INSTRUCTIONS:Após realizar o Pix, aguarde a confirmação automática ou envie o comprovante ao estúdio.}
   storage:
     photos:
       local-dir: ${APP_PHOTOS_STORAGE_DIR:${java.io.tmpdir}/mk-studio-private-photos}

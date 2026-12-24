@@ -131,7 +131,7 @@ class PostgresIntegrationTest {
                 "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank",
                 String.class
         );
-        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "15", "16", "17");
+        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "15", "16", "17", "18");
 
         String token = loginAsAdmin("198.51.100.10");
         assertThat(token).isNotBlank();
@@ -2053,6 +2053,228 @@ class PostgresIntegrationTest {
         assertThat(studentRefreshTokenRepository.findByTokenHash(
                 StudentPortalAuthService.sha256Hex(magicRefresh.getValue())
         )).get().extracting("revokedAt").isNotNull();
+    }
+
+    @Test
+    void studentPortalFullRoutineAndCrossStudentIsolation() throws Exception {
+        PublicRegistrationResponse regA = studentService.register(
+                registrationRequest("Aluna Rotina A", "11966660001", cleanMedicalHistory()),
+                "198.51.100.140",
+                "IntegrationTest"
+        );
+        PublicRegistrationResponse regB = studentService.register(
+                registrationRequest("Aluno Rotina B", "11966660002", cleanMedicalHistory()),
+                "198.51.100.141",
+                "IntegrationTest"
+        );
+        studentService.updateStatus(regA.studentId(), StudentStatus.ACTIVE);
+        studentService.updateStatus(regB.studentId(), StudentStatus.ACTIVE);
+
+        String adminBearer = loginAsAdmin("198.51.100.142");
+
+        // Create workout plans for A and B
+        MvcResult planARes = mockMvc.perform(post("/api/admin/students/{id}/workouts", regA.studentId())
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "divisionLabel": "A",
+                                  "title": "Inferiores",
+                                  "active": true,
+                                  "exercises": [
+                                    { "name": "Agachamento", "muscleGroup": "Quadríceps", "setsCount": 4, "repsTarget": "8-10" },
+                                    { "name": "Leg Press", "muscleGroup": "Pernas", "setsCount": 3, "repsTarget": "12" }
+                                  ]
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String planAId = JsonPath.read(planARes.getResponse().getContentAsString(), "$.id");
+        String exA1Id = JsonPath.read(planARes.getResponse().getContentAsString(), "$.exercises[0].id");
+
+        MvcResult planBRes = mockMvc.perform(post("/api/admin/students/{id}/workouts", regB.studentId())
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "divisionLabel": "A",
+                                  "title": "Superiores",
+                                  "active": true,
+                                  "exercises": [
+                                    { "name": "Supino", "muscleGroup": "Peito", "setsCount": 4, "repsTarget": "10" }
+                                  ]
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String planBId = JsonPath.read(planBRes.getResponse().getContentAsString(), "$.id");
+
+        // Create sessions: A future (>48h), A near (<2h), B future
+        LocalDate futureDate = LocalDate.now().plusDays(3);
+        MvcResult sessionAFutureRes = mockMvc.perform(post("/api/admin/sessions")
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "studentId": "%s",
+                                  "sessionDate": "%s",
+                                  "startTime": "10:00",
+                                  "endTime": "11:00"
+                                }
+                                """.formatted(regA.studentId(), futureDate)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String sessionAFutureId = JsonPath.read(sessionAFutureRes.getResponse().getContentAsString(), "$.id");
+
+        MvcResult sessionBFutureRes = mockMvc.perform(post("/api/admin/sessions")
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "studentId": "%s",
+                                  "sessionDate": "%s",
+                                  "startTime": "12:00",
+                                  "endTime": "13:00"
+                                }
+                                """.formatted(regB.studentId(), futureDate)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String sessionBFutureId = JsonPath.read(sessionBFutureRes.getResponse().getContentAsString(), "$.id");
+
+        // Create a reassessment with perimetry for A
+        mockMvc.perform(post("/api/admin/students/{id}/anamnesis", regA.studentId())
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "weightKg": 63.0,
+                                  "heightCm": 168.0,
+                                  "perimetry": { "waistCm": 71.5, "hipCm": 98.0 }
+                                }
+                                """))
+                .andExpect(status().isCreated());
+
+        // Create pending & paid payments for A
+        mockMvc.perform(post("/api/admin/payments")
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "studentId": "%s",
+                                  "description": "Mensalidade 12/2026",
+                                  "referenceMonth": "2026-12",
+                                  "amountCents": 45000,
+                                  "dueDate": "%s"
+                                }
+                                """.formatted(regA.studentId(), LocalDate.now().plusDays(5))))
+                .andExpect(status().isCreated());
+
+        MvcResult paidPaymentRes = mockMvc.perform(post("/api/admin/payments")
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "studentId": "%s",
+                                  "description": "Mensalidade 11/2026",
+                                  "referenceMonth": "2026-11",
+                                  "amountCents": 45000,
+                                  "dueDate": "%s"
+                                }
+                                """.formatted(regA.studentId(), LocalDate.now().minusDays(25))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String paidPaymentId = JsonPath.read(paidPaymentRes.getResponse().getContentAsString(), "$.id");
+
+        mockMvc.perform(patch("/api/admin/payments/{id}/pay", paidPaymentId)
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"paymentMethod\":\"PIX\"}"))
+                .andExpect(status().isOk());
+
+        // Login as Student A via OTP
+        Student studentA = studentRepository.findById(regA.studentId()).orElseThrow();
+        StudentAuthChallenge challenge = new StudentAuthChallenge();
+        challenge.setId(UUID.randomUUID());
+        challenge.setStudent(studentA);
+        challenge.setChannel(StudentAuthChannel.WHATSAPP);
+        challenge.setOtpHash(StudentPortalAuthService.sha256Hex(challenge.getId() + ":771122"));
+        challenge.setMagicTokenHash(StudentPortalAuthService.sha256Hex("magic-rotina-a"));
+        challenge.setExpiresAt(Instant.now().plusSeconds(300));
+        studentAuthChallengeRepository.save(challenge);
+
+        MvcResult loginRes = mockMvc.perform(post("/api/student/auth/verify-otp")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.143");
+                            return req;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"identifier\":\"11966660001\",\"code\":\"771122\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String studentABearer = JsonPath.read(loginRes.getResponse().getContentAsString(), "$.accessToken");
+
+        // Workouts: A sees only own plan, completes it, and gets 404 on B's plan
+        mockMvc.perform(get("/api/student/workouts").header("Authorization", "Bearer " + studentABearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.plans", hasSize(1)))
+                .andExpect(jsonPath("$.plans[0].title").value("Inferiores"));
+
+        mockMvc.perform(post("/api/student/workouts/{planId}/completions", planAId)
+                        .header("Authorization", "Bearer " + studentABearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"completedExerciseIds\":[\"%s\"],\"notes\":\"Treino ótimo\"}".formatted(exA1Id)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.completedExercisesCount").value(1))
+                .andExpect(jsonPath("$.totalExercisesCount").value(2));
+
+        mockMvc.perform(post("/api/student/workouts/{planId}/completions", planBId)
+                        .header("Authorization", "Bearer " + studentABearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isNotFound());
+
+        // Sessions: A sees own session, requests reschedule, and gets 404 on B's session
+        mockMvc.perform(get("/api/student/sessions").header("Authorization", "Bearer " + studentABearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.upcomingSessions", hasSize(1)))
+                .andExpect(jsonPath("$.upcomingSessions[0].canRequestChange").value(true));
+
+        mockMvc.perform(post("/api/student/sessions/{id}/request", sessionAFutureId)
+                        .header("Authorization", "Bearer " + studentABearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "requestType": "RESCHEDULE",
+                                  "reason": "Viagem a trabalho",
+                                  "preferredDate": "%s",
+                                  "preferredTime": "18:00"
+                                }
+                                """.formatted(futureDate.plusDays(1))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("PENDING"));
+
+        mockMvc.perform(post("/api/student/sessions/{id}/request", sessionBFutureId)
+                        .header("Authorization", "Bearer " + studentABearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"requestType\":\"ABSENCE_NOTICE\",\"reason\":\"Teste\"}"))
+                .andExpect(status().isNotFound());
+
+        // Evolution: 2 assessments with weight/BMI/perimetry
+        mockMvc.perform(get("/api/student/evolution").header("Authorization", "Bearer " + studentABearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.assessments", hasSize(2)))
+                .andExpect(jsonPath("$.assessments[0].perimetry.waistCm").value(71.5))
+                .andExpect(jsonPath("$.assessments[0].bmi").value(22.3));
+
+        // Billing: pending has BR Code Pix, paid has receiptCode
+        mockMvc.perform(get("/api/student/billing").header("Authorization", "Bearer " + studentABearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pendingCount").value(1))
+                .andExpect(jsonPath("$.paidCount").value(1))
+                .andExpect(jsonPath("$.payments[?(@.status == 'PENDING')].pixPayload").value(
+                        org.hamcrest.Matchers.hasItem(containsString("br.gov.bcb.pix"))))
+                .andExpect(jsonPath("$.payments[?(@.status == 'PAID')].receiptCode").value(
+                        org.hamcrest.Matchers.hasItem(containsString("MK-"))));
     }
 
     private String loginAsAdmin(String remoteAddr) throws Exception {

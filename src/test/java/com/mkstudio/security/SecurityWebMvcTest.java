@@ -49,9 +49,15 @@ import com.mkstudio.photo.dto.EvolutionPhotoResponse;
 import com.mkstudio.portal.StudentPortalAuthController;
 import com.mkstudio.portal.StudentPortalAuthService;
 import com.mkstudio.portal.StudentPortalController;
+import com.mkstudio.portal.StudentPortalService;
+import com.mkstudio.portal.dto.StudentBillingResponse;
+import com.mkstudio.portal.dto.StudentEvolutionResponse;
 import com.mkstudio.portal.dto.StudentLoginResponse;
+import com.mkstudio.portal.dto.StudentPixInfoResponse;
 import com.mkstudio.portal.dto.StudentPortalProfile;
+import com.mkstudio.portal.dto.StudentScheduleResponse;
 import com.mkstudio.portal.dto.StudentSessionResult;
+import com.mkstudio.portal.dto.StudentWorkoutsResponse;
 import jakarta.servlet.http.Cookie;
 import com.mkstudio.schedule.AdminTrainingSessionController;
 import com.mkstudio.schedule.SessionMutationScope;
@@ -167,6 +173,9 @@ class SecurityWebMvcTest {
 
     @MockitoBean
     private StudentPortalAuthService studentPortalAuthService;
+
+    @MockitoBean
+    private StudentPortalService studentPortalService;
 
     @Test
     void publicHealthEndpointIsAccessibleWithoutAuth() throws Exception {
@@ -1211,6 +1220,32 @@ class SecurityWebMvcTest {
                         .cookie(new Cookie(AuthCookieService.CSRF_TOKEN_COOKIE, "csrf-1"))
                         .header(AuthCookieService.CSRF_HEADER_NAME, "csrf-1"))
                 .andExpect(status().isOk());
+
+        // Student portal feature endpoints enforce SCOPE_STUDENT strictly
+        when(studentPortalService.getWorkouts(any())).thenReturn(new StudentWorkoutsResponse(List.of(), List.of()));
+        when(studentPortalService.getSchedule(any())).thenReturn(
+                new StudentScheduleResponse(12, 0, 0, 0, 0, List.of(), List.of())
+        );
+        when(studentPortalService.getEvolution(any())).thenReturn(new StudentEvolutionResponse(List.of()));
+        when(studentPortalService.getBilling(any())).thenReturn(new StudentBillingResponse(
+                "Personal 3x", 45000, (short) 10,
+                new StudentPixInfoResponse("pix@mkstudio.com.br", "EMAIL", "MK STUDIO", "PIRACAIA", ""),
+                0, 0, 0, 0, List.of()
+        ));
+
+        for (String endpoint : List.of(
+                "/api/student/workouts",
+                "/api/student/sessions",
+                "/api/student/evolution",
+                "/api/student/billing"
+        )) {
+            mockMvc.perform(get(endpoint)).andExpect(status().isUnauthorized());
+            mockMvc.perform(get(endpoint).with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                    .andExpect(status().isForbidden());
+            mockMvc.perform(get(endpoint).with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                    .andExpect(status().isForbidden());
+            mockMvc.perform(get(endpoint).with(studentAuth)).andExpect(status().isOk());
+        }
     }
 
     @Test
