@@ -2726,6 +2726,121 @@ class PostgresIntegrationTest {
         assertThat(new String(pdfBytes, 0, 4, StandardCharsets.US_ASCII)).isEqualTo("%PDF");
     }
 
+    @Test
+    void instructorPayoutRuleClosingAuditAndExportsFlow() throws Exception {
+        String adminBearer = loginAsAdmin("198.51.100.224");
+
+        // Create an instructor
+        MvcResult userRes = mockMvc.perform(post("/api/admin/users")
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Camila Repasse",
+                                  "email": "camila.repasse@mkstudio.local",
+                                  "password": "StrongPassword123!",
+                                  "role": "INSTRUCTOR"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String instId = JsonPath.read(userRes.getResponse().getContentAsString(), "$.id");
+
+        // Configure FIXED_PER_SESSION R$ 60,00
+        mockMvc.perform(put("/api/admin/payouts/instructors/{id}/rule", instId)
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"payoutModel\":\"FIXED_PER_SESSION\",\"payoutFixedCents\":6000}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.payoutModel").value("FIXED_PER_SESSION"))
+                .andExpect(jsonPath("$.payoutFixedCents").value(6000));
+
+        PublicRegistrationResponse student = studentService.register(
+                registrationRequest("Igor Repasse", "11955551201", cleanMedicalHistory()),
+                "198.51.100.225",
+                "IntegrationTest"
+        );
+        LocalDate todaySp = LocalDate.now(ZoneId.of("America/Sao_Paulo"));
+        String currentMonth = java.time.YearMonth.from(todaySp).toString();
+
+        // Create 2 COMPLETED, 1 MISSED, 1 CANCELED session
+        for (int i = 0; i < 4; i++) {
+            int hour = 7 + i * 2;
+            MvcResult sessRes = mockMvc.perform(post("/api/admin/sessions")
+                            .header("Authorization", "Bearer " + adminBearer)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "studentId": "%s",
+                                      "instructorId": "%s",
+                                      "sessionDate": "%s",
+                                      "startTime": "%02d:00",
+                                      "endTime": "%02d:00"
+                                    }
+                                    """.formatted(student.studentId(), instId, todaySp, hour, hour + 1)))
+                    .andExpect(status().isCreated())
+                    .andReturn();
+            String sessId = JsonPath.read(sessRes.getResponse().getContentAsString(), "$.id");
+            String statusVal = i < 2 ? "COMPLETED" : (i == 2 ? "MISSED" : "CANCELED");
+            mockMvc.perform(patch("/api/admin/sessions/{id}/attendance", sessId)
+                            .header("Authorization", "Bearer " + adminBearer)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"status\":\"%s\"}".formatted(statusVal)))
+                    .andExpect(status().isOk());
+        }
+
+        // Overview must count strictly 2 completed sessions -> R$ 120,00
+        mockMvc.perform(get("/api/admin/payouts/monthly")
+                        .param("month", currentMonth)
+                        .header("Authorization", "Bearer " + adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.instructors[?(@.instructorId == '%s')].completedSessionsCount".formatted(instId)).value(hasSize(1)))
+                .andExpect(jsonPath("$.instructors[?(@.instructorId == '%s')].totalPayoutCents".formatted(instId)).value(org.hamcrest.Matchers.contains(12000)));
+
+        // Close month (audited)
+        MvcResult closeRes = mockMvc.perform(post("/api/admin/payouts/closings")
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "instructorId": "%s",
+                                  "referenceMonth": "%s",
+                                  "notes": "Fechamento mensal integração"
+                                }
+                                """.formatted(instId, currentMonth)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("CLOSED"))
+                .andExpect(jsonPath("$.totalPayoutCents").value(12000))
+                .andExpect(jsonPath("$.closedByEmail").value("admin@mkstudio.local"))
+                .andReturn();
+        String closingId = JsonPath.read(closeRes.getResponse().getContentAsString(), "$.id");
+
+        // Mark paid
+        mockMvc.perform(patch("/api/admin/payouts/closings/{id}/pay", closingId)
+                        .header("Authorization", "Bearer " + adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PAID"))
+                .andExpect(jsonPath("$.paidByName").isNotEmpty());
+
+        // Exports CSV & PDF
+        MvcResult csvRes = mockMvc.perform(get("/api/admin/payouts/instructors/{id}/export.csv", instId)
+                        .param("month", currentMonth)
+                        .header("Authorization", "Bearer " + adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CONTENT_TYPE, containsString("text/csv")))
+                .andReturn();
+        assertThat(csvRes.getResponse().getContentAsString()).contains("Camila Repasse");
+
+        MvcResult pdfRes = mockMvc.perform(get("/api/admin/payouts/instructors/{id}/export.pdf", instId)
+                        .param("month", currentMonth)
+                        .header("Authorization", "Bearer " + adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CONTENT_TYPE, containsString("application/pdf")))
+                .andReturn();
+        assertThat(new String(pdfRes.getResponse().getContentAsByteArray(), 0, 4, StandardCharsets.US_ASCII))
+                .isEqualTo("%PDF");
+    }
+
     private String loginAsAdmin(String remoteAddr) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/auth/login")
                         .with(req -> {

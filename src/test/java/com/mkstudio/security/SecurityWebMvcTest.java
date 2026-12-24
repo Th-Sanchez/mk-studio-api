@@ -49,6 +49,14 @@ import com.mkstudio.credits.dto.SessionPackageResponse;
 import com.mkstudio.credits.dto.StudentCreditsSummaryResponse;
 import com.mkstudio.health.HealthController;
 import com.mkstudio.observability.RequestIdFilter;
+import com.mkstudio.payout.AdminPayoutController;
+import com.mkstudio.payout.InstructorPayoutExportService;
+import com.mkstudio.payout.InstructorPayoutService;
+import com.mkstudio.payout.PayoutClosingStatus;
+import com.mkstudio.payout.PayoutModel;
+import com.mkstudio.payout.dto.InstructorPayoutSummaryResponse;
+import com.mkstudio.payout.dto.MonthlyPayoutOverviewResponse;
+import com.mkstudio.payout.dto.PayoutClosingResponse;
 import com.mkstudio.photo.AdminEvolutionPhotoController;
 import com.mkstudio.photo.EvolutionPhotoAngle;
 import com.mkstudio.photo.EvolutionPhotoService;
@@ -140,7 +148,8 @@ import org.springframework.test.web.servlet.MockMvc;
         StudentPortalController.class,
         AdminReminderController.class,
         AdminStudentCreditsController.class,
-        AdminReportController.class
+        AdminReportController.class,
+        AdminPayoutController.class
 })
 @Import({
         SecurityConfig.class,
@@ -209,6 +218,12 @@ class SecurityWebMvcTest {
 
     @MockitoBean
     private ManagerialReportExportService managerialReportExportService;
+
+    @MockitoBean
+    private InstructorPayoutService instructorPayoutService;
+
+    @MockitoBean
+    private InstructorPayoutExportService instructorPayoutExportService;
 
     @Test
     void publicHealthEndpointIsAccessibleWithoutAuth() throws Exception {
@@ -1497,6 +1512,78 @@ class SecurityWebMvcTest {
                             .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
                     .andExpect(status().isOk());
         }
+    }
+
+    @Test
+    void payoutsEndpointsAreAdminOnly() throws Exception {
+        UUID instId = UUID.randomUUID();
+        UUID closingId = UUID.randomUUID();
+        InstructorPayoutSummaryResponse summary = new InstructorPayoutSummaryResponse(
+                instId, "Camila", "camila@mkstudio.local", UserRole.INSTRUCTOR, true,
+                PayoutModel.FIXED_PER_SESSION, 6000, null, 2, 1, 0, 12000, null, List.of()
+        );
+        MonthlyPayoutOverviewResponse overview = new MonthlyPayoutOverviewResponse(
+                "2026-12", 2, 12000, 0, 0, List.of(summary)
+        );
+        PayoutClosingResponse closing = new PayoutClosingResponse(
+                closingId, instId, "Camila", "2026-12", PayoutModel.FIXED_PER_SESSION, 6000, null,
+                2, 0, 12000, PayoutClosingStatus.CLOSED, null, "Admin", "admin@mkstudio.local",
+                Instant.now(), null, null
+        );
+        when(instructorPayoutService.getMonthlyOverview(any())).thenReturn(overview);
+        when(instructorPayoutService.getInstructorMonthlyStatement(eq(instId), any())).thenReturn(summary);
+        when(instructorPayoutService.updatePayoutRule(eq(instId), any())).thenReturn(
+                new UserSummaryResponse(instId, "Camila", "camila@mkstudio.local", UserRole.INSTRUCTOR, true, Instant.now())
+        );
+        when(instructorPayoutService.closeMonth(any(), any())).thenReturn(closing);
+        when(instructorPayoutService.markPaid(eq(closingId), any())).thenReturn(closing);
+        when(instructorPayoutExportService.toCsv(any(), any())).thenReturn("csv".getBytes());
+        when(instructorPayoutExportService.toPdf(any(), any())).thenReturn("%PDF".getBytes());
+
+        mockMvc.perform(get("/api/admin/payouts/monthly"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/admin/payouts/monthly")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/admin/payouts/monthly")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(put("/api/admin/payouts/instructors/{id}/rule", instId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"payoutModel\":\"FIXED_PER_SESSION\",\"payoutFixedCents\":6000}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(put("/api/admin/payouts/instructors/{id}/rule", instId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"payoutModel\":\"FIXED_PER_SESSION\",\"payoutFixedCents\":6000}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/admin/payouts/closings")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"instructorId\":\"%s\",\"referenceMonth\":\"2026-12\"}".formatted(instId)))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(patch("/api/admin/payouts/closings/{id}/pay", closingId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(delete("/api/admin/payouts/closings/{id}", closingId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(get("/api/admin/payouts/instructors/{id}/export.csv", instId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/admin/payouts/instructors/{id}/export.pdf", instId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk());
     }
 
     private String mintSignedJwt(String scope) {

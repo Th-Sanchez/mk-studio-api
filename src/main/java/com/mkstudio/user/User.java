@@ -1,5 +1,6 @@
 package com.mkstudio.user;
 
+import com.mkstudio.payout.PayoutModel;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -8,6 +9,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -39,6 +41,16 @@ public class User {
 
     @Column(name = "locked_until")
     private Instant lockedUntil;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "payout_model", nullable = false, length = 25)
+    private PayoutModel payoutModel = PayoutModel.NONE;
+
+    @Column(name = "payout_fixed_cents")
+    private Integer payoutFixedCents;
+
+    @Column(name = "payout_percentage", precision = 5, scale = 2)
+    private BigDecimal payoutPercentage;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -132,6 +144,30 @@ public class User {
     public void resetLoginLockout() {
         this.failedLoginAttempts = 0;
         this.lockedUntil = null;
+    }
+
+    public PayoutModel getPayoutModel() {
+        return payoutModel;
+    }
+
+    public void setPayoutModel(PayoutModel payoutModel) {
+        this.payoutModel = payoutModel == null ? PayoutModel.NONE : payoutModel;
+    }
+
+    public Integer getPayoutFixedCents() {
+        return payoutFixedCents;
+    }
+
+    public void setPayoutFixedCents(Integer payoutFixedCents) {
+        this.payoutFixedCents = payoutFixedCents;
+    }
+
+    public BigDecimal getPayoutPercentage() {
+        return payoutPercentage;
+    }
+
+    public void setPayoutPercentage(BigDecimal payoutPercentage) {
+        this.payoutPercentage = payoutPercentage;
     }
 
     public Instant getCreatedAt() {
