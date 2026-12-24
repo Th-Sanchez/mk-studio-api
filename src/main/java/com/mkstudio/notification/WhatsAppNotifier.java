@@ -15,4 +15,13 @@ public interface WhatsAppNotifier {
             String studentFullName,
             int healthAlertsCount
     );
+
+    void sendStudentPortalAccessCode(
+            UUID studentId,
+            String studentFullName,
+            String normalizedStudentPhone,
+            String otpCode,
+            String magicLinkUrl,
+            long expirationMinutes
+    );
 }

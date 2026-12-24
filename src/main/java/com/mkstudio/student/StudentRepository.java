@@ -2,6 +2,7 @@ package com.mkstudio.student;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -14,6 +15,10 @@ public interface StudentRepository extends JpaRepository<Student, UUID> {
     boolean existsByPhone(String phone);
 
     boolean existsByPhoneAndIdNot(String phone, UUID id);
+
+    Optional<Student> findByPhone(String phone);
+
+    List<Student> findAllByEmailIgnoreCaseOrderByCreatedAtDesc(String email);
 
     long countByStatus(StudentStatus status);
 

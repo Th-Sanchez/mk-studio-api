@@ -46,6 +46,12 @@ import com.mkstudio.photo.AdminEvolutionPhotoController;
 import com.mkstudio.photo.EvolutionPhotoAngle;
 import com.mkstudio.photo.EvolutionPhotoService;
 import com.mkstudio.photo.dto.EvolutionPhotoResponse;
+import com.mkstudio.portal.StudentPortalAuthController;
+import com.mkstudio.portal.StudentPortalAuthService;
+import com.mkstudio.portal.StudentPortalController;
+import com.mkstudio.portal.dto.StudentLoginResponse;
+import com.mkstudio.portal.dto.StudentPortalProfile;
+import com.mkstudio.portal.dto.StudentSessionResult;
 import jakarta.servlet.http.Cookie;
 import com.mkstudio.schedule.AdminTrainingSessionController;
 import com.mkstudio.schedule.SessionMutationScope;
@@ -108,7 +114,9 @@ import org.springframework.test.web.servlet.MockMvc;
         AdminTrainingSessionController.class,
         AdminBillingController.class,
         AdminWorkoutController.class,
-        AdminEvolutionPhotoController.class
+        AdminEvolutionPhotoController.class,
+        StudentPortalAuthController.class,
+        StudentPortalController.class
 })
 @Import({
         SecurityConfig.class,
@@ -119,7 +127,11 @@ import org.springframework.test.web.servlet.MockMvc;
 })
 @TestPropertySource(properties = {
         "app.rate-limit.login.max-requests=2",
-        "app.rate-limit.login.window-minutes=5"
+        "app.rate-limit.login.window-minutes=5",
+        "app.rate-limit.student-otp-request.max-requests=2",
+        "app.rate-limit.student-otp-request.window-minutes=10",
+        "app.rate-limit.student-otp-verify.max-requests=2",
+        "app.rate-limit.student-otp-verify.window-minutes=10"
 })
 class SecurityWebMvcTest {
 
@@ -152,6 +164,9 @@ class SecurityWebMvcTest {
 
     @MockitoBean
     private EvolutionPhotoService evolutionPhotoService;
+
+    @MockitoBean
+    private StudentPortalAuthService studentPortalAuthService;
 
     @Test
     void publicHealthEndpointIsAccessibleWithoutAuth() throws Exception {
@@ -1102,6 +1117,148 @@ class SecurityWebMvcTest {
                         .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].fullName").value("Carlos Silva"));
+    }
+
+    @Test
+    void studentPortalEnforcesStrictRoleCookieAndCsrfIsolation() throws Exception {
+        UUID studentId = UUID.randomUUID();
+        StudentPortalProfile profile = new StudentPortalProfile(
+                studentId, "Maria Aluna", "11987654321", "maria@exemplo.com",
+                StudentStatus.ACTIVE, "Personal 3x", 45000, (short) 10, "STUDENT"
+        );
+        StudentSessionResult studentSession = new StudentSessionResult(
+                new StudentLoginResponse("student-tok", "Bearer", 900, profile),
+                "student-refresh-tok"
+        );
+
+        when(studentPortalAuthService.getCurrentStudent(any())).thenReturn(profile);
+        when(studentPortalAuthService.refreshSession(any())).thenReturn(studentSession);
+
+        // Unauthenticated -> 401
+        mockMvc.perform(get("/api/student/me"))
+                .andExpect(status().isUnauthorized());
+
+        // ADMIN and INSTRUCTOR -> 403 on student routes
+        mockMvc.perform(get("/api/student/me")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/student/me")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+
+        // STUDENT -> 403 on all admin/staff routes and /api/auth/me + /api/auth/change-password
+        var studentAuth = jwt()
+                .jwt(j -> j.subject(studentId.toString()).claim("studentId", studentId.toString()).claim("scope", "STUDENT"))
+                .authorities(new SimpleGrantedAuthority("SCOPE_STUDENT"));
+        mockMvc.perform(get("/api/admin/students").with(studentAuth)).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/admin/students/{id}", studentId).with(studentAuth)).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/admin/students/{id}/workouts", studentId).with(studentAuth)).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/admin/sessions").with(studentAuth)).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/admin/payments").with(studentAuth)).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/admin/users").with(studentAuth)).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/admin/audit-logs").with(studentAuth)).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/auth/me").with(studentAuth)).andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/auth/change-password")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentPassword\":\"old\",\"newPassword\":\"newpass1\"}")
+                        .with(studentAuth))
+                .andExpect(status().isForbidden());
+
+        // STUDENT -> 200 on /api/student/me via Bearer and via mk_student_access_token cookie
+        mockMvc.perform(get("/api/student/me").with(studentAuth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.studentId").value(studentId.toString()))
+                .andExpect(jsonPath("$.role").value("STUDENT"));
+
+        String signedStudentJwt = mintSignedJwt("STUDENT");
+        String signedAdminJwt = mintSignedJwt("ADMIN");
+
+        mockMvc.perform(get("/api/student/me")
+                        .cookie(new Cookie(AuthCookieService.STUDENT_ACCESS_TOKEN_COOKIE, signedStudentJwt)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.role").value("STUDENT"));
+
+        // Cookie isolation: admin cookie does not authenticate /api/student/me, student cookie does not authenticate /api/admin/**
+        mockMvc.perform(get("/api/student/me")
+                        .cookie(new Cookie(AuthCookieService.ACCESS_TOKEN_COOKIE, signedAdminJwt)))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/admin/students")
+                        .cookie(new Cookie(AuthCookieService.STUDENT_ACCESS_TOKEN_COOKIE, signedStudentJwt)))
+                .andExpect(status().isUnauthorized());
+
+        // CSRF double-submit required on student refresh & logout when student cookies exist
+        mockMvc.perform(post("/api/student/auth/refresh")
+                        .cookie(new Cookie(AuthCookieService.STUDENT_REFRESH_TOKEN_COOKIE, "r1"))
+                        .cookie(new Cookie(AuthCookieService.CSRF_TOKEN_COOKIE, "csrf-1")))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/student/auth/refresh")
+                        .cookie(new Cookie(AuthCookieService.STUDENT_REFRESH_TOKEN_COOKIE, "r1"))
+                        .cookie(new Cookie(AuthCookieService.CSRF_TOKEN_COOKIE, "csrf-1"))
+                        .header(AuthCookieService.CSRF_HEADER_NAME, "csrf-1"))
+                .andExpect(status().isOk())
+                .andExpect(header().stringValues(HttpHeaders.SET_COOKIE,
+                        hasItem(containsString(AuthCookieService.STUDENT_ACCESS_TOKEN_COOKIE + "="))));
+
+        mockMvc.perform(post("/api/student/auth/logout")
+                        .cookie(new Cookie(AuthCookieService.STUDENT_REFRESH_TOKEN_COOKIE, "r1"))
+                        .cookie(new Cookie(AuthCookieService.CSRF_TOKEN_COOKIE, "csrf-1")))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/student/auth/logout")
+                        .cookie(new Cookie(AuthCookieService.STUDENT_REFRESH_TOKEN_COOKIE, "r1"))
+                        .cookie(new Cookie(AuthCookieService.CSRF_TOKEN_COOKIE, "csrf-1"))
+                        .header(AuthCookieService.CSRF_HEADER_NAME, "csrf-1"))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void studentPortalOtpEndpointsAreRateLimited() throws Exception {
+        when(studentPortalAuthService.requestOtp(any(), any(), any()))
+                .thenReturn(new AuthMessageResponse("Se encontrarmos um cadastro ativo..."));
+        when(studentPortalAuthService.verifyOtp(any(), any(), any()))
+                .thenThrow(new BadCredentialsException("Código inválido."));
+
+        for (int i = 0; i < 2; i++) {
+            mockMvc.perform(post("/api/student/auth/request-otp")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.71");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"identifier\":\"11987654321\"}"))
+                    .andExpect(status().isOk());
+        }
+        mockMvc.perform(post("/api/student/auth/request-otp")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.71");
+                            return req;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"identifier\":\"11987654321\"}"))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().exists("Retry-After"));
+
+        for (int i = 0; i < 2; i++) {
+            mockMvc.perform(post("/api/student/auth/verify-otp")
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.72");
+                                return req;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"identifier\":\"11987654321\",\"code\":\"123456\"}"))
+                    .andExpect(status().isUnauthorized());
+        }
+        mockMvc.perform(post("/api/student/auth/verify-otp")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.72");
+                            return req;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"identifier\":\"11987654321\",\"code\":\"123456\"}"))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().exists("Retry-After"));
     }
 
     private String mintSignedJwt(String scope) {

@@ -21,6 +21,11 @@ import com.mkstudio.auth.PasswordResetToken;
 import com.mkstudio.auth.PasswordResetTokenRepository;
 import jakarta.servlet.http.Cookie;
 import com.mkstudio.common.ConflictException;
+import com.mkstudio.portal.StudentAuthChallenge;
+import com.mkstudio.portal.StudentAuthChallengeRepository;
+import com.mkstudio.portal.StudentAuthChannel;
+import com.mkstudio.portal.StudentPortalAuthService;
+import com.mkstudio.portal.StudentRefreshTokenRepository;
 import com.mkstudio.student.Gender;
 import com.mkstudio.student.PrimaryGoal;
 import com.mkstudio.student.SleepQuality;
@@ -103,6 +108,12 @@ class PostgresIntegrationTest {
     private PasswordResetTokenRepository passwordResetTokenRepository;
 
     @Autowired
+    private StudentAuthChallengeRepository studentAuthChallengeRepository;
+
+    @Autowired
+    private StudentRefreshTokenRepository studentRefreshTokenRepository;
+
+    @Autowired
     private PasswordEncoder passwordEncoder;
 
     @Autowired
@@ -120,7 +131,7 @@ class PostgresIntegrationTest {
                 "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank",
                 String.class
         );
-        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12");
+        assertThat(versions).contains("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "15", "16", "17");
 
         String token = loginAsAdmin("198.51.100.10");
         assertThat(token).isNotBlank();
@@ -1854,6 +1865,194 @@ class PostgresIntegrationTest {
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[?(@.studentId == '%s')]".formatted(studentId)).isEmpty());
+    }
+
+    @Test
+    void studentPortalOtpMagicLinkRefreshIsolationAndAuditFlow() throws Exception {
+        PublicRegistrationResponse regA = studentService.register(
+                registrationRequest("Aluna Alfa", "11977770001", cleanMedicalHistory()),
+                "198.51.100.120",
+                "IntegrationTest"
+        );
+        PublicRegistrationResponse regB = studentService.register(
+                registrationRequest("Aluno Beta", "11977770002", cleanMedicalHistory()),
+                "198.51.100.121",
+                "IntegrationTest"
+        );
+        PublicRegistrationResponse regInactive = studentService.register(
+                registrationRequest("Aluna Inativa", "11977770003", cleanMedicalHistory()),
+                "198.51.100.122",
+                "IntegrationTest"
+        );
+
+        studentService.updateStatus(regA.studentId(), StudentStatus.ACTIVE);
+        studentService.updateStatus(regB.studentId(), StudentStatus.ACTIVE);
+        studentService.updateStatus(regInactive.studentId(), StudentStatus.INACTIVE);
+
+        Student studentA = studentRepository.findById(regA.studentId()).orElseThrow();
+        studentA.setEmail("alfa@exemplo.com");
+        studentRepository.save(studentA);
+
+        // Inactive student request returns neutral 200 and creates no challenge
+        mockMvc.perform(post("/api/student/auth/request-otp")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.130");
+                            return req;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"identifier\":\"11977770003\"}"))
+                .andExpect(status().isOk());
+        assertThat(studentAuthChallengeRepository
+                .findFirstByStudent_IdAndConsumedAtIsNullOrderByCreatedAtDesc(regInactive.studentId()))
+                .isEmpty();
+
+        // Active student OTP request creates challenge and audit log
+        mockMvc.perform(post("/api/student/auth/request-otp")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.131");
+                            return req;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"identifier\":\"(11) 97777-0001\",\"channel\":\"WHATSAPP\"}"))
+                .andExpect(status().isOk());
+
+        StudentAuthChallenge challenge = studentAuthChallengeRepository
+                .findFirstByStudent_IdAndConsumedAtIsNullOrderByCreatedAtDesc(regA.studentId())
+                .orElseThrow();
+        assertThat(auditLogRepository.findAll())
+                .anyMatch(a -> a.getAction().name().equals("STUDENT_PORTAL_OTP_REQUESTED")
+                        && regA.studentId().equals(a.getStudentId()));
+
+        // Seed known OTP and magic token on the persisted challenge
+        String knownOtp = "482913";
+        String knownMagic = "integration-magic-token-alfa-001";
+        challenge.setOtpHash(StudentPortalAuthService.sha256Hex(challenge.getId() + ":" + knownOtp));
+        challenge.setMagicTokenHash(StudentPortalAuthService.sha256Hex(knownMagic));
+        studentAuthChallengeRepository.save(challenge);
+
+        // Wrong OTP fails with 401 and records failure audit log
+        mockMvc.perform(post("/api/student/auth/verify-otp")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.132");
+                            return req;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"identifier\":\"11977770001\",\"code\":\"000000\"}"))
+                .andExpect(status().isUnauthorized());
+
+        assertThat(auditLogRepository.findAll())
+                .anyMatch(a -> a.getAction().name().equals("STUDENT_PORTAL_LOGIN_FAILED")
+                        && regA.studentId().equals(a.getStudentId()));
+
+        // Correct OTP succeeds, issues isolated student cookies, and audits login
+        MvcResult otpResult = mockMvc.perform(post("/api/student/auth/verify-otp")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.133");
+                            return req;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"identifier\":\"11977770001\",\"code\":\"" + knownOtp + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.student.studentId").value(regA.studentId().toString()))
+                .andExpect(jsonPath("$.student.role").value("STUDENT"))
+                .andReturn();
+
+        Cookie studentAccess = otpResult.getResponse().getCookie(AuthCookieService.STUDENT_ACCESS_TOKEN_COOKIE);
+        Cookie studentRefresh = otpResult.getResponse().getCookie(AuthCookieService.STUDENT_REFRESH_TOKEN_COOKIE);
+        Cookie csrf = otpResult.getResponse().getCookie(AuthCookieService.CSRF_TOKEN_COOKIE);
+        assertThat(studentAccess).isNotNull();
+        assertThat(studentRefresh).isNotNull();
+        assertThat(csrf).isNotNull();
+
+        assertThat(auditLogRepository.findAll())
+                .anyMatch(a -> a.getAction().name().equals("STUDENT_PORTAL_LOGIN_SUCCEEDED")
+                        && regA.studentId().equals(a.getStudentId()));
+
+        // GET /api/student/me returns only Student A
+        mockMvc.perform(get("/api/student/me").cookie(studentAccess))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.studentId").value(regA.studentId().toString()))
+                .andExpect(jsonPath("$.fullName").value("Aluna Alfa"));
+
+        // Role isolation: student token blocked from admin & staff routes; admin token blocked from student portal
+        String studentBearer = JsonPath.read(otpResult.getResponse().getContentAsString(), "$.accessToken");
+        mockMvc.perform(get("/api/admin/students")
+                        .header("Authorization", "Bearer " + studentBearer))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/auth/me")
+                        .header("Authorization", "Bearer " + studentBearer))
+                .andExpect(status().isForbidden());
+
+        String adminBearer = loginAsAdmin("198.51.100.134");
+        mockMvc.perform(get("/api/student/me")
+                        .header("Authorization", "Bearer " + adminBearer))
+                .andExpect(status().isForbidden());
+
+        // Refresh rotates token; reusing old token revokes entire family
+        MvcResult refreshResult = mockMvc.perform(post("/api/student/auth/refresh")
+                        .cookie(studentRefresh, csrf)
+                        .header(AuthCookieService.CSRF_HEADER_NAME, csrf.getValue()))
+                .andExpect(status().isOk())
+                .andReturn();
+        Cookie rotatedRefresh = refreshResult.getResponse().getCookie(AuthCookieService.STUDENT_REFRESH_TOKEN_COOKIE);
+        Cookie rotatedCsrf = refreshResult.getResponse().getCookie(AuthCookieService.CSRF_TOKEN_COOKIE);
+        assertThat(rotatedRefresh).isNotNull();
+        assertThat(rotatedRefresh.getValue()).isNotEqualTo(studentRefresh.getValue());
+
+        mockMvc.perform(post("/api/student/auth/refresh")
+                        .cookie(studentRefresh, rotatedCsrf)
+                        .header(AuthCookieService.CSRF_HEADER_NAME, rotatedCsrf.getValue()))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/student/auth/refresh")
+                        .cookie(rotatedRefresh, rotatedCsrf)
+                        .header(AuthCookieService.CSRF_HEADER_NAME, rotatedCsrf.getValue()))
+                .andExpect(status().isUnauthorized());
+
+        // Magic link login works once and rejects replay
+        StudentAuthChallenge magicChallenge = new StudentAuthChallenge();
+        magicChallenge.setId(UUID.randomUUID());
+        magicChallenge.setStudent(studentA);
+        magicChallenge.setChannel(StudentAuthChannel.EMAIL);
+        magicChallenge.setOtpHash(StudentPortalAuthService.sha256Hex("unused"));
+        magicChallenge.setMagicTokenHash(StudentPortalAuthService.sha256Hex("integration-magic-token-alfa-002"));
+        magicChallenge.setExpiresAt(Instant.now().plusSeconds(300));
+        studentAuthChallengeRepository.save(magicChallenge);
+
+        MvcResult magicResult = mockMvc.perform(post("/api/student/auth/verify-magic-link")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.135");
+                            return req;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"token\":\"integration-magic-token-alfa-002\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.student.studentId").value(regA.studentId().toString()))
+                .andReturn();
+
+        mockMvc.perform(post("/api/student/auth/verify-magic-link")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.136");
+                            return req;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"token\":\"integration-magic-token-alfa-002\"}"))
+                .andExpect(status().isUnauthorized());
+
+        // Logout clears cookies and records audit log
+        Cookie magicRefresh = magicResult.getResponse().getCookie(AuthCookieService.STUDENT_REFRESH_TOKEN_COOKIE);
+        Cookie magicCsrf = magicResult.getResponse().getCookie(AuthCookieService.CSRF_TOKEN_COOKIE);
+        mockMvc.perform(post("/api/student/auth/logout")
+                        .cookie(magicRefresh, magicCsrf)
+                        .header(AuthCookieService.CSRF_HEADER_NAME, magicCsrf.getValue()))
+                .andExpect(status().isOk());
+
+        assertThat(auditLogRepository.findAll())
+                .anyMatch(a -> a.getAction().name().equals("STUDENT_PORTAL_LOGOUT")
+                        && regA.studentId().equals(a.getStudentId()));
+        assertThat(studentRefreshTokenRepository.findByTokenHash(
+                StudentPortalAuthService.sha256Hex(magicRefresh.getValue())
+        )).get().extracting("revokedAt").isNotNull();
     }
 
     private String loginAsAdmin(String remoteAddr) throws Exception {

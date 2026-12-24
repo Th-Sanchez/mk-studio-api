@@ -85,6 +85,30 @@ public class SecurityConfig {
     @Value("${app.rate-limit.refresh.window-minutes:5}")
     private long refreshWindowMinutes;
 
+    @Value("${app.rate-limit.student-otp-request.max-requests:5}")
+    private int studentOtpRequestMaxRequests;
+
+    @Value("${app.rate-limit.student-otp-request.window-minutes:10}")
+    private long studentOtpRequestWindowMinutes;
+
+    @Value("${app.rate-limit.student-otp-verify.max-requests:10}")
+    private int studentOtpVerifyMaxRequests;
+
+    @Value("${app.rate-limit.student-otp-verify.window-minutes:10}")
+    private long studentOtpVerifyWindowMinutes;
+
+    @Value("${app.rate-limit.student-magic-link-verify.max-requests:10}")
+    private int studentMagicLinkVerifyMaxRequests;
+
+    @Value("${app.rate-limit.student-magic-link-verify.window-minutes:10}")
+    private long studentMagicLinkVerifyWindowMinutes;
+
+    @Value("${app.rate-limit.student-refresh.max-requests:30}")
+    private int studentRefreshMaxRequests;
+
+    @Value("${app.rate-limit.student-refresh.window-minutes:5}")
+    private long studentRefreshWindowMinutes;
+
     private final ClientIpResolver clientIpResolver;
     private final RateLimitStore rateLimitStore;
 
@@ -131,8 +155,16 @@ public class SecurityConfig {
                                 "/api/auth/refresh",
                                 "/api/auth/logout",
                                 "/api/auth/forgot-password",
-                                "/api/auth/reset-password"
+                                "/api/auth/reset-password",
+                                "/api/student/auth/request-otp",
+                                "/api/student/auth/verify-otp",
+                                "/api/student/auth/verify-magic-link",
+                                "/api/student/auth/refresh",
+                                "/api/student/auth/logout"
                         ).permitAll()
+                        .requestMatchers("/api/auth/me", "/api/auth/change-password")
+                        .hasAnyAuthority("SCOPE_ADMIN", "SCOPE_INSTRUCTOR")
+                        .requestMatchers("/api/student/**").hasAuthority("SCOPE_STUDENT")
                         .requestMatchers(HttpMethod.GET,
                                 "/api/admin/students",
                                 "/api/admin/students/summary",
@@ -188,7 +220,15 @@ public class SecurityConfig {
                         new RateLimitFilter.Rule("registration", "POST", "/api/public/registrations",
                                 registrationMaxRequests, Duration.ofMinutes(registrationWindowMinutes)),
                         new RateLimitFilter.Rule("refresh", "POST", "/api/auth/refresh",
-                                refreshMaxRequests, Duration.ofMinutes(refreshWindowMinutes))
+                                refreshMaxRequests, Duration.ofMinutes(refreshWindowMinutes)),
+                        new RateLimitFilter.Rule("student-otp-request", "POST", "/api/student/auth/request-otp",
+                                studentOtpRequestMaxRequests, Duration.ofMinutes(studentOtpRequestWindowMinutes)),
+                        new RateLimitFilter.Rule("student-otp-verify", "POST", "/api/student/auth/verify-otp",
+                                studentOtpVerifyMaxRequests, Duration.ofMinutes(studentOtpVerifyWindowMinutes)),
+                        new RateLimitFilter.Rule("student-magic-link-verify", "POST", "/api/student/auth/verify-magic-link",
+                                studentMagicLinkVerifyMaxRequests, Duration.ofMinutes(studentMagicLinkVerifyWindowMinutes)),
+                        new RateLimitFilter.Rule("student-refresh", "POST", "/api/student/auth/refresh",
+                                studentRefreshMaxRequests, Duration.ofMinutes(studentRefreshWindowMinutes))
                 ),
                 clientIpResolver,
                 Clock.systemUTC(),

@@ -68,7 +68,10 @@ public class CsrfProtectionFilter extends OncePerRequestFilter {
                 || path.startsWith("/api/public/")
                 || path.equals("/api/auth/login")
                 || path.equals("/api/auth/forgot-password")
-                || path.equals("/api/auth/reset-password");
+                || path.equals("/api/auth/reset-password")
+                || path.equals("/api/student/auth/request-otp")
+                || path.equals("/api/student/auth/verify-otp")
+                || path.equals("/api/student/auth/verify-magic-link");
     }
 
     private static boolean hasAuthCookie(HttpServletRequest request) {
@@ -78,7 +81,9 @@ public class CsrfProtectionFilter extends OncePerRequestFilter {
         }
         for (Cookie cookie : cookies) {
             if ((AuthCookieService.ACCESS_TOKEN_COOKIE.equals(cookie.getName())
-                    || AuthCookieService.REFRESH_TOKEN_COOKIE.equals(cookie.getName()))
+                    || AuthCookieService.REFRESH_TOKEN_COOKIE.equals(cookie.getName())
+                    || AuthCookieService.STUDENT_ACCESS_TOKEN_COOKIE.equals(cookie.getName())
+                    || AuthCookieService.STUDENT_REFRESH_TOKEN_COOKIE.equals(cookie.getName()))
                     && cookie.getValue() != null
                     && !cookie.getValue().isBlank()) {
                 return true;

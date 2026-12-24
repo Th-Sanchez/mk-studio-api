@@ -114,6 +114,50 @@ public class WhatsAppCloudOrLogNotifier implements WhatsAppNotifier {
         dispatchTextMessage(formattedStudioPhone, message, "alerta de saúde ao estúdio", studentId);
     }
 
+    @Override
+    public void sendStudentPortalAccessCode(
+            UUID studentId,
+            String studentFullName,
+            String normalizedStudentPhone,
+            String otpCode,
+            String magicLinkUrl,
+            long expirationMinutes
+    ) {
+        String formattedPhone = formatRecipientPhone(normalizedStudentPhone, countryCode);
+        if (formattedPhone == null) {
+            log.warn("Telefone inválido para envio de código de acesso WhatsApp do aluno studentId={}.", studentId);
+            return;
+        }
+
+        String maskedPhone = maskPhone(formattedPhone);
+        if (!enabled || phoneNumberId.isBlank() || accessToken.isBlank()) {
+            if (isProdProfile()) {
+                log.warn(
+                        "Código de acesso Portal do Aluno solicitado para studentId={}, mas integração WhatsApp não está habilitada ou credenciais estão ausentes.",
+                        studentId
+                );
+            } else {
+                log.info(
+                        "[WHATSAPP-DRY-RUN] Código de acesso Portal do Aluno para {} (studentId={}, expira em {} min): código={} | link={}",
+                        maskedPhone,
+                        studentId,
+                        expirationMinutes,
+                        otpCode,
+                        magicLinkUrl
+                );
+            }
+            return;
+        }
+
+        String firstName = extractFirstName(studentFullName);
+        String message = "Olá " + firstName
+                + "! Seu código de acesso ao Portal do Aluno MK STUDIO é: " + otpCode
+                + " (válido por " + expirationMinutes + " minutos).\n\n"
+                + "Você também pode entrar direto pelo link:\n" + magicLinkUrl;
+
+        dispatchTextMessage(formattedPhone, message, "código de acesso do portal", studentId);
+    }
+
     private void dispatchTextMessage(
             String toDigits,
             String body,

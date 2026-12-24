@@ -32,6 +32,10 @@ public record AuditActor(
         return new AuditActor(null, "system@mkstudio.local", name, null, null);
     }
 
+    public static AuditActor student(String contact, String fullName, String ip, String userAgent) {
+        return new AuditActor(null, contact, fullName, ip, userAgent);
+    }
+
     private static UUID parseUuidOrNull(String value) {
         if (value == null || value.isBlank()) {
             return null;
