@@ -107,6 +107,9 @@ app:
     batch-size: ${APP_RETENTION_BATCH_SIZE:100}
   assessment:
     reassessment-due-days: ${APP_REASSESSMENT_DUE_DAYS:60}
+  credits:
+    cancellation-notice-hours: ${APP_CREDITS_CANCELLATION_NOTICE_HOURS:${APP_PORTAL_SESSION_NOTICE_HOURS:12}}
+    timezone: ${APP_CREDITS_TIMEZONE:${APP_PORTAL_TIMEZONE:America/Sao_Paulo}}
   reminders:
     enabled: ${APP_REMINDERS_ENABLED:false}
     cron: ${APP_REMINDERS_CRON:0 0 8 * * *}

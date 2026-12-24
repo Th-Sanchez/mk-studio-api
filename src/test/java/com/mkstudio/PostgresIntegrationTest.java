@@ -54,6 +54,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
@@ -2456,6 +2457,167 @@ class PostgresIntegrationTest {
                         .header("Authorization", "Bearer " + adminBearer))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(4));
+    }
+
+    @Test
+    void sessionPackagesCreditsConsumptionCancellationAndAuditFlow() throws Exception {
+        String adminBearer = loginAsAdmin("198.51.100.218");
+
+        PublicRegistrationResponse pkgStudent = studentService.register(
+                registrationRequest("Beatriz Pacote", "11955551181", cleanMedicalHistory()),
+                "198.51.100.219",
+                "IntegrationTest"
+        );
+        PublicRegistrationResponse monthlyStudent = studentService.register(
+                registrationRequest("Diego Mensalista", "11955551182", cleanMedicalHistory()),
+                "198.51.100.220",
+                "IntegrationTest"
+        );
+
+        UUID pkgStudentId = pkgStudent.studentId();
+        UUID monthlyStudentId = monthlyStudent.studentId();
+        LocalDate futureDate = LocalDate.now(ZoneId.of("America/Sao_Paulo")).plusDays(3);
+        LocalDate todaySp = LocalDate.now(ZoneId.of("America/Sao_Paulo"));
+
+        // Create package of 2 credits
+        MvcResult pkgResult = mockMvc.perform(post("/api/admin/students/{id}/packages", pkgStudentId)
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "name": "Pacote 2 aulas",
+                                  "totalCredits": 2,
+                                  "priceCents": 30000,
+                                  "expiresAt": "%s"
+                                }
+                                """.formatted(futureDate.plusMonths(1))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.remainingCredits").value(2))
+                .andReturn();
+        String packageId = JsonPath.read(pkgResult.getResponse().getContentAsString(), "$.id");
+
+        // Create session for package student and complete -> consumes 1 credit
+        MvcResult s1Result = mockMvc.perform(post("/api/admin/sessions")
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "studentId": "%s",
+                                  "sessionDate": "%s",
+                                  "startTime": "09:00",
+                                  "endTime": "10:00"
+                                }
+                                """.formatted(pkgStudentId, futureDate)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String s1Id = JsonPath.read(s1Result.getResponse().getContentAsString(), "$.id");
+
+        mockMvc.perform(patch("/api/admin/sessions/{id}/attendance", s1Id)
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"COMPLETED\"}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/admin/students/{id}/credits", pkgStudentId)
+                        .header("Authorization", "Bearer " + adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.packageCreditsRemaining").value(1))
+                .andExpect(jsonPath("$.totalAvailableCredits").value(1));
+
+        // Revert COMPLETED -> SCHEDULED -> refunds 1 credit back to package
+        mockMvc.perform(patch("/api/admin/sessions/{id}/attendance", s1Id)
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"SCHEDULED\"}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/admin/students/{id}/credits", pkgStudentId)
+                        .header("Authorization", "Bearer " + adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.packageCreditsRemaining").value(2));
+
+        // Cancel package -> zeros remaining credits
+        mockMvc.perform(patch("/api/admin/students/{id}/packages/{pkgId}/cancel", pkgStudentId, packageId)
+                        .header("Authorization", "Bearer " + adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELED"))
+                .andExpect(jsonPath("$.remainingCredits").value(0));
+
+        // Monthly student: cancel early session (3 days ahead) -> grants 1 makeup credit
+        MvcResult earlySession = mockMvc.perform(post("/api/admin/sessions")
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "studentId": "%s",
+                                  "sessionDate": "%s",
+                                  "startTime": "10:00",
+                                  "endTime": "11:00"
+                                }
+                                """.formatted(monthlyStudentId, futureDate)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String earlySessionId = JsonPath.read(earlySession.getResponse().getContentAsString(), "$.id");
+
+        mockMvc.perform(patch("/api/admin/sessions/{id}/attendance", earlySessionId)
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"CANCELED\"}"))
+                .andExpect(status().isOk());
+
+        // Monthly student: cancel late session (today 00:01) -> no additional makeup credit
+        MvcResult lateSession = mockMvc.perform(post("/api/admin/sessions")
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "studentId": "%s",
+                                  "sessionDate": "%s",
+                                  "startTime": "00:01",
+                                  "endTime": "01:00"
+                                }
+                                """.formatted(monthlyStudentId, todaySp)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String lateSessionId = JsonPath.read(lateSession.getResponse().getContentAsString(), "$.id");
+
+        mockMvc.perform(patch("/api/admin/sessions/{id}/attendance", lateSessionId)
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"CANCELED\"}"))
+                .andExpect(status().isOk());
+
+        // Manual adjustment +1 makeup credit -> total 2
+        mockMvc.perform(post("/api/admin/students/{id}/credits/adjust", monthlyStudentId)
+                        .header("Authorization", "Bearer " + adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"delta\":1,\"reason\":\"Cortesia integração\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.makeupCreditsRemaining").value(2));
+
+        // Verify audit logs persisted across all new actions
+        for (String action : List.of(
+                "SESSION_PACKAGE_CREATED",
+                "SESSION_PACKAGE_CANCELED",
+                "SESSION_CREDIT_CONSUMED",
+                "SESSION_CREDIT_REFUNDED"
+        )) {
+            mockMvc.perform(get("/api/admin/audit-logs")
+                            .param("studentId", pkgStudentId.toString())
+                            .param("action", action)
+                            .header("Authorization", "Bearer " + adminBearer))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.totalElements").value(1));
+        }
+
+        for (String action : List.of("SESSION_MAKEUP_GRANTED", "SESSION_CREDIT_ADJUSTED")) {
+            mockMvc.perform(get("/api/admin/audit-logs")
+                            .param("studentId", monthlyStudentId.toString())
+                            .param("action", action)
+                            .header("Authorization", "Bearer " + adminBearer))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.totalElements").value(1));
+        }
     }
 
     private String loginAsAdmin(String remoteAddr) throws Exception {

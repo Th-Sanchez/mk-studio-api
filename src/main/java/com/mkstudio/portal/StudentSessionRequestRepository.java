@@ -15,4 +15,6 @@ public interface StudentSessionRequestRepository extends JpaRepository<StudentSe
             UUID studentId,
             StudentSessionRequestStatus status
     );
+
+    List<StudentSessionRequest> findAllBySession_IdOrderByCreatedAtAsc(UUID sessionId);
 }

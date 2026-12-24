@@ -4,6 +4,7 @@ import com.mkstudio.audit.AuditActor;
 import com.mkstudio.common.ConflictException;
 import com.mkstudio.common.NormalizationUtils;
 import com.mkstudio.common.ResourceNotFoundException;
+import com.mkstudio.credits.SessionCreditService;
 import com.mkstudio.schedule.dto.CreateRecurringSessionsRequest;
 import com.mkstudio.schedule.dto.CreateTrainingSessionRequest;
 import com.mkstudio.schedule.dto.RecurringSessionsResponse;
@@ -29,6 +30,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -50,15 +52,27 @@ public class TrainingSessionService {
     private final TrainingSessionRepository sessionRepository;
     private final StudentRepository studentRepository;
     private final UserRepository userRepository;
+    private final SessionCreditService sessionCreditService;
+
+    @Autowired
+    public TrainingSessionService(
+            TrainingSessionRepository sessionRepository,
+            StudentRepository studentRepository,
+            UserRepository userRepository,
+            SessionCreditService sessionCreditService
+    ) {
+        this.sessionRepository = sessionRepository;
+        this.studentRepository = studentRepository;
+        this.userRepository = userRepository;
+        this.sessionCreditService = sessionCreditService;
+    }
 
     public TrainingSessionService(
             TrainingSessionRepository sessionRepository,
             StudentRepository studentRepository,
             UserRepository userRepository
     ) {
-        this.sessionRepository = sessionRepository;
-        this.studentRepository = studentRepository;
-        this.userRepository = userRepository;
+        this(sessionRepository, studentRepository, userRepository, null);
     }
 
     @Transactional(readOnly = true)
@@ -341,16 +355,30 @@ public class TrainingSessionService {
 
     @Transactional
     public TrainingSessionResponse updateAttendance(UUID sessionId, UpdateAttendanceRequest request) {
+        return updateAttendance(sessionId, request, null);
+    }
+
+    @Transactional
+    public TrainingSessionResponse updateAttendance(
+            UUID sessionId,
+            UpdateAttendanceRequest request,
+            AuditActor actor
+    ) {
         TrainingSession session = sessionRepository.findWithStudentById(sessionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Sessão não encontrada."));
 
+        TrainingSessionStatus previousStatus = session.getStatus();
         session.setStatus(request.status());
         session.setCheckedInAt(request.status() == TrainingSessionStatus.COMPLETED ? Instant.now() : null);
         if (request.notes() != null) {
             session.setNotes(NormalizationUtils.trimToNull(request.notes()));
         }
 
-        return TrainingSessionResponse.from(sessionRepository.save(session));
+        TrainingSession saved = sessionRepository.save(session);
+        if (sessionCreditService != null) {
+            sessionCreditService.handleAttendanceTransition(saved, previousStatus, request.status(), actor);
+        }
+        return TrainingSessionResponse.from(saved);
     }
 
     @Transactional

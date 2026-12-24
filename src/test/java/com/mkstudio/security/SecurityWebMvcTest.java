@@ -42,6 +42,11 @@ import com.mkstudio.auth.LoginResponse;
 import com.mkstudio.auth.PasswordChangeSessionResult;
 import com.mkstudio.common.GlobalExceptionHandler;
 import com.mkstudio.config.SecurityConfig;
+import com.mkstudio.credits.AdminStudentCreditsController;
+import com.mkstudio.credits.SessionCreditService;
+import com.mkstudio.credits.SessionPackageStatus;
+import com.mkstudio.credits.dto.SessionPackageResponse;
+import com.mkstudio.credits.dto.StudentCreditsSummaryResponse;
 import com.mkstudio.health.HealthController;
 import com.mkstudio.observability.RequestIdFilter;
 import com.mkstudio.photo.AdminEvolutionPhotoController;
@@ -128,7 +133,8 @@ import org.springframework.test.web.servlet.MockMvc;
         AdminEvolutionPhotoController.class,
         StudentPortalAuthController.class,
         StudentPortalController.class,
-        AdminReminderController.class
+        AdminReminderController.class,
+        AdminStudentCreditsController.class
 })
 @Import({
         SecurityConfig.class,
@@ -188,6 +194,9 @@ class SecurityWebMvcTest {
 
     @MockitoBean
     private ReminderService reminderService;
+
+    @MockitoBean
+    private SessionCreditService sessionCreditService;
 
     @Test
     void publicHealthEndpointIsAccessibleWithoutAuth() throws Exception {
@@ -767,7 +776,7 @@ class SecurityWebMvcTest {
         when(trainingSessionService.listRange(any(), any(), any(), any())).thenReturn(List.of(sample));
         when(trainingSessionService.getStudentAttendance(studentId))
                 .thenReturn(new StudentAttendanceSummaryResponse(0, 1, 0, 0, 100.0, List.of(sample)));
-        when(trainingSessionService.updateAttendance(eq(sessionId), any())).thenReturn(sample);
+        when(trainingSessionService.updateAttendance(eq(sessionId), any(), any())).thenReturn(sample);
         when(trainingSessionService.create(any(), any())).thenReturn(sample);
         when(trainingSessionService.delete(sessionId, SessionMutationScope.SINGLE))
                 .thenReturn(new TrainingSessionService.DeleteSessionResult(studentId, null, 1));
@@ -1387,6 +1396,65 @@ class SecurityWebMvcTest {
                         .content("{\"identifier\":\"11987654321\",\"code\":\"123456\"}"))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(header().exists("Retry-After"));
+    }
+
+    @Test
+    void sessionCreditsRbacAllowsReadForInstructorAndRestrictsMutationsToAdmin() throws Exception {
+        UUID studentId = UUID.randomUUID();
+        UUID pkgId = UUID.randomUUID();
+        StudentCreditsSummaryResponse summary = new StudentCreditsSummaryResponse(
+                studentId, 8, 1, 9, 1, 12, List.of(), List.of()
+        );
+        SessionPackageResponse pkgResponse = new SessionPackageResponse(
+                pkgId, studentId, "Pacote 8 aulas", 8, 8, 0, 96000, null,
+                SessionPackageStatus.ACTIVE, null, "Admin", Instant.now()
+        );
+
+        when(sessionCreditService.getStudentCreditsSummary(studentId)).thenReturn(summary);
+        when(sessionCreditService.createPackage(eq(studentId), any(), any())).thenReturn(pkgResponse);
+        when(sessionCreditService.cancelPackage(eq(studentId), eq(pkgId), any())).thenReturn(pkgResponse);
+        when(sessionCreditService.adjustMakeupCredits(eq(studentId), any(), any())).thenReturn(summary);
+
+        mockMvc.perform(get("/api/admin/students/{id}/credits", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalAvailableCredits").value(9));
+
+        mockMvc.perform(get("/api/admin/students/{id}/credits", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/admin/students/{id}/packages", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Pacote 8\",\"totalCredits\":8}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/admin/students/{id}/packages", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Pacote 8\",\"totalCredits\":8}"))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(patch("/api/admin/students/{id}/packages/{pkgId}/cancel", studentId, pkgId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(patch("/api/admin/students/{id}/packages/{pkgId}/cancel", studentId, pkgId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/admin/students/{id}/credits/adjust", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"delta\":1,\"reason\":\"Ajuste\"}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/admin/students/{id}/credits/adjust", studentId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"delta\":1,\"reason\":\"Ajuste\"}"))
+                .andExpect(status().isOk());
     }
 
     private String mintSignedJwt(String scope) {

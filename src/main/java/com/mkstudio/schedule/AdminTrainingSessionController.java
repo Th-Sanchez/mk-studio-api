@@ -149,12 +149,13 @@ public class AdminTrainingSessionController {
             Authentication authentication,
             HttpServletRequest httpRequest
     ) {
-        TrainingSessionResponse updated = sessionService.updateAttendance(sessionId, request);
+        AuditActor actor = actor(authentication, httpRequest);
+        TrainingSessionResponse updated = sessionService.updateAttendance(sessionId, request, actor);
         auditLogService.record(
                 AuditAction.SESSION_ATTENDANCE_UPDATED,
                 updated.studentId(),
                 null,
-                actor(authentication, httpRequest),
+                actor,
                 "sessionId=" + sessionId + "; status=" + updated.status()
         );
         return updated;

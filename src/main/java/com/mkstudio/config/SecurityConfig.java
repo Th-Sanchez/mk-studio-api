@@ -176,6 +176,7 @@ public class SecurityConfig {
                                 "/api/admin/students/*/workouts/*/exercises/*/logs",
                                 "/api/admin/students/*/evolution-photos",
                                 "/api/admin/students/*/evolution-photos/*/content",
+                                "/api/admin/students/*/credits",
                                 "/api/admin/sessions",
                                 "/api/admin/sessions/students/*",
                                 "/api/admin/reminders/churn-risk"
