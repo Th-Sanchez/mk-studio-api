@@ -5,6 +5,7 @@ import com.mkstudio.common.NormalizationUtils;
 import com.mkstudio.common.ResourceNotFoundException;
 import com.mkstudio.notification.StudentRegisteredEvent;
 import com.mkstudio.photo.EvolutionPhotoService;
+import com.mkstudio.settings.StudioSettingsService;
 import com.mkstudio.student.dto.AnamnesisHistoryItemResponse;
 import com.mkstudio.student.dto.BodyPerimetryDto;
 import com.mkstudio.student.dto.CreateReassessmentRequest;
@@ -53,6 +54,7 @@ public class StudentService {
     private final ApplicationEventPublisher eventPublisher;
     private final EvolutionPhotoService evolutionPhotoService;
     private final int defaultReassessmentDueDays;
+    private final StudioSettingsService studioSettingsService;
 
     public StudentService(
             StudentRepository studentRepository,
@@ -78,6 +80,7 @@ public class StudentService {
             ObjectProvider<StudentTrainingNoteRepository> trainingNoteRepositoryProvider,
             ObjectProvider<ApplicationEventPublisher> eventPublisherProvider,
             ObjectProvider<EvolutionPhotoService> evolutionPhotoServiceProvider,
+            ObjectProvider<StudioSettingsService> studioSettingsServiceProvider,
             @Value("${app.assessment.reassessment-due-days:60}") int defaultReassessmentDueDays
     ) {
         this(
@@ -87,7 +90,8 @@ public class StudentService {
                 trainingNoteRepositoryProvider != null ? trainingNoteRepositoryProvider.getIfAvailable() : null,
                 eventPublisherProvider != null ? eventPublisherProvider.getIfAvailable() : null,
                 evolutionPhotoServiceProvider != null ? evolutionPhotoServiceProvider.getIfAvailable() : null,
-                defaultReassessmentDueDays
+                defaultReassessmentDueDays,
+                studioSettingsServiceProvider != null ? studioSettingsServiceProvider.getIfAvailable() : null
         );
     }
 
@@ -137,6 +141,28 @@ public class StudentService {
             EvolutionPhotoService evolutionPhotoService,
             int defaultReassessmentDueDays
     ) {
+        this(
+                studentRepository,
+                anamnesisRepository,
+                studentPdfService,
+                trainingNoteRepository,
+                eventPublisher,
+                evolutionPhotoService,
+                defaultReassessmentDueDays,
+                null
+        );
+    }
+
+    StudentService(
+            StudentRepository studentRepository,
+            StudentAnamnesisRepository anamnesisRepository,
+            StudentPdfService studentPdfService,
+            StudentTrainingNoteRepository trainingNoteRepository,
+            ApplicationEventPublisher eventPublisher,
+            EvolutionPhotoService evolutionPhotoService,
+            int defaultReassessmentDueDays,
+            StudioSettingsService studioSettingsService
+    ) {
         this.studentRepository = studentRepository;
         this.anamnesisRepository = anamnesisRepository;
         this.studentPdfService = studentPdfService;
@@ -144,6 +170,7 @@ public class StudentService {
         this.eventPublisher = eventPublisher;
         this.evolutionPhotoService = evolutionPhotoService;
         this.defaultReassessmentDueDays = Math.min(365, Math.max(1, defaultReassessmentDueDays));
+        this.studioSettingsService = studioSettingsService;
     }
 
     @Transactional
@@ -274,7 +301,9 @@ public class StudentService {
     public List<ReassessmentDueStudentResponse> listReassessmentsDue(Integer daysOverride) {
         int thresholdDays = daysOverride != null
                 ? Math.min(365, Math.max(1, daysOverride))
-                : defaultReassessmentDueDays;
+                : (studioSettingsService != null
+                        ? studioSettingsService.getReassessmentDueDays()
+                        : defaultReassessmentDueDays);
         Instant now = Instant.now();
         Instant cutoff = now.minus(Duration.ofDays(thresholdDays));
 

@@ -88,6 +88,10 @@ import com.mkstudio.schedule.TrainingSessionService;
 import com.mkstudio.schedule.TrainingSessionStatus;
 import com.mkstudio.schedule.dto.StudentAttendanceSummaryResponse;
 import com.mkstudio.schedule.dto.TrainingSessionResponse;
+import com.mkstudio.settings.AdminStudioSettingsController;
+import com.mkstudio.settings.StudioSettingsService;
+import com.mkstudio.settings.dto.PlanTemplateResponse;
+import com.mkstudio.settings.dto.StudioSettingsResponse;
 import com.mkstudio.student.AdminStudentController;
 import com.mkstudio.student.Gender;
 import com.mkstudio.student.PrimaryGoal;
@@ -149,7 +153,8 @@ import org.springframework.test.web.servlet.MockMvc;
         AdminReminderController.class,
         AdminStudentCreditsController.class,
         AdminReportController.class,
-        AdminPayoutController.class
+        AdminPayoutController.class,
+        AdminStudioSettingsController.class
 })
 @Import({
         SecurityConfig.class,
@@ -224,6 +229,9 @@ class SecurityWebMvcTest {
 
     @MockitoBean
     private InstructorPayoutExportService instructorPayoutExportService;
+
+    @MockitoBean
+    private StudioSettingsService studioSettingsService;
 
     @Test
     void publicHealthEndpointIsAccessibleWithoutAuth() throws Exception {
@@ -1584,6 +1592,80 @@ class SecurityWebMvcTest {
         mockMvc.perform(get("/api/admin/payouts/instructors/{id}/export.pdf", instId)
                         .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void studioSettingsEndpointsAreAdminOnly() throws Exception {
+        UUID planId = UUID.randomUUID();
+        StudioSettingsResponse settings = new StudioSettingsResponse(
+                "MK Studio",
+                java.time.LocalTime.of(6, 0),
+                java.time.LocalTime.of(21, 0),
+                60,
+                List.of(java.time.DayOfWeek.MONDAY),
+                12,
+                60,
+                "America/Sao_Paulo",
+                Instant.now()
+        );
+        PlanTemplateResponse plan = new PlanTemplateResponse(
+                planId, "Plano 2x", 32000, 10, 2, null, true, 0, Instant.now()
+        );
+        when(studioSettingsService.getSettings()).thenReturn(settings);
+        when(studioSettingsService.updateSettings(any())).thenReturn(settings);
+        when(studioSettingsService.listPlanTemplates(false)).thenReturn(List.of(plan));
+        when(studioSettingsService.createPlanTemplate(any())).thenReturn(plan);
+        when(studioSettingsService.updatePlanTemplate(eq(planId), any())).thenReturn(plan);
+
+        mockMvc.perform(get("/api/admin/settings")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/admin/settings")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/admin/settings")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(put("/api/admin/settings")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "studioName": "MK Studio",
+                                  "openingTime": "06:00",
+                                  "closingTime": "21:00",
+                                  "defaultSessionDurationMinutes": 60,
+                                  "operatingDays": ["MONDAY"],
+                                  "cancellationNoticeHours": 12,
+                                  "reassessmentDueDays": 60
+                                }
+                                """))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(put("/api/admin/settings")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "studioName": "MK Studio",
+                                  "openingTime": "06:00",
+                                  "closingTime": "21:00",
+                                  "defaultSessionDurationMinutes": 60,
+                                  "operatingDays": ["MONDAY"],
+                                  "cancellationNoticeHours": 12,
+                                  "reassessmentDueDays": 60
+                                }
+                                """))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/admin/settings/plans")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Plano 2x\",\"monthlyFeeCents\":32000,\"defaultDueDay\":10}"))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(delete("/api/admin/settings/plans/{id}", planId)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isNoContent());
     }
 
     private String mintSignedJwt(String scope) {

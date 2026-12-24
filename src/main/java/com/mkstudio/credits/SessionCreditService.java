@@ -14,6 +14,7 @@ import com.mkstudio.portal.StudentSessionRequest;
 import com.mkstudio.portal.StudentSessionRequestRepository;
 import com.mkstudio.schedule.TrainingSession;
 import com.mkstudio.schedule.TrainingSessionStatus;
+import com.mkstudio.settings.StudioSettingsService;
 import com.mkstudio.student.Student;
 import com.mkstudio.student.StudentRepository;
 import java.time.Clock;
@@ -23,6 +24,7 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -39,6 +41,7 @@ public class SessionCreditService {
     private final int cancellationNoticeHours;
     private final ZoneId zoneId;
     private final Clock clock;
+    private final StudioSettingsService studioSettingsService;
 
     @Autowired
     public SessionCreditService(
@@ -47,6 +50,7 @@ public class SessionCreditService {
             StudentRepository studentRepository,
             StudentSessionRequestRepository sessionRequestRepository,
             AuditLogService auditLogService,
+            ObjectProvider<StudioSettingsService> studioSettingsServiceProvider,
             @Value("${app.credits.cancellation-notice-hours:12}") int cancellationNoticeHours,
             @Value("${app.credits.timezone:America/Sao_Paulo}") String timezone
     ) {
@@ -58,7 +62,8 @@ public class SessionCreditService {
                 auditLogService,
                 cancellationNoticeHours,
                 timezone,
-                Clock.systemUTC()
+                Clock.systemUTC(),
+                studioSettingsServiceProvider != null ? studioSettingsServiceProvider.getIfAvailable() : null
         );
     }
 
@@ -72,6 +77,30 @@ public class SessionCreditService {
             String timezone,
             Clock clock
     ) {
+        this(
+                packageRepository,
+                transactionRepository,
+                studentRepository,
+                sessionRequestRepository,
+                auditLogService,
+                cancellationNoticeHours,
+                timezone,
+                clock,
+                null
+        );
+    }
+
+    SessionCreditService(
+            StudentSessionPackageRepository packageRepository,
+            SessionCreditTransactionRepository transactionRepository,
+            StudentRepository studentRepository,
+            StudentSessionRequestRepository sessionRequestRepository,
+            AuditLogService auditLogService,
+            int cancellationNoticeHours,
+            String timezone,
+            Clock clock,
+            StudioSettingsService studioSettingsService
+    ) {
         this.packageRepository = packageRepository;
         this.transactionRepository = transactionRepository;
         this.studentRepository = studentRepository;
@@ -80,6 +109,13 @@ public class SessionCreditService {
         this.cancellationNoticeHours = Math.max(0, cancellationNoticeHours);
         this.zoneId = resolveZoneId(timezone);
         this.clock = clock;
+        this.studioSettingsService = studioSettingsService;
+    }
+
+    private int effectiveCancellationNoticeHours() {
+        return studioSettingsService != null
+                ? studioSettingsService.getCancellationNoticeHours()
+                : cancellationNoticeHours;
     }
 
     @Transactional
@@ -113,7 +149,7 @@ public class SessionCreditService {
                 makeupCreditsRemaining,
                 packageCreditsRemaining + makeupCreditsRemaining,
                 activePackagesCount,
-                cancellationNoticeHours,
+                effectiveCancellationNoticeHours(),
                 packages.stream().map(SessionPackageResponse::from).toList(),
                 transactions.stream().map(CreditTransactionResponse::from).toList()
         );
@@ -449,9 +485,10 @@ public class SessionCreditService {
         if (previousStatus == TrainingSessionStatus.SCHEDULED
                 && newStatus == TrainingSessionStatus.CANCELED) {
             if (!hasActiveMakeupGrant && packageRepository.findConsumablePackages(studentId, today).isEmpty()) {
+                int noticeHours = effectiveCancellationNoticeHours();
                 Instant noticeDeadline = ZonedDateTime
                         .of(session.getSessionDate(), session.getStartTime(), zoneId)
-                        .minusHours(cancellationNoticeHours)
+                        .minusHours(noticeHours)
                         .toInstant();
 
                 Instant effectiveNoticeInstant = clock.instant();
@@ -475,7 +512,7 @@ public class SessionCreditService {
                             1,
                             balanceAfter,
                             "Crédito de reposição — cancelamento avisado com "
-                                    + cancellationNoticeHours + "h+ de antecedência",
+                                    + noticeHours + "h+ de antecedência",
                             actor
                     );
                     auditLogService.record(
@@ -484,7 +521,7 @@ public class SessionCreditService {
                             null,
                             actor,
                             "sessionId=" + session.getId()
-                                    + "; noticeHours=" + cancellationNoticeHours
+                                    + "; noticeHours=" + noticeHours
                     );
                 }
             }

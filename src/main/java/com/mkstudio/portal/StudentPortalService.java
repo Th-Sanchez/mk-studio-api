@@ -27,6 +27,7 @@ import com.mkstudio.portal.dto.StudentWorkoutsResponse;
 import com.mkstudio.schedule.TrainingSession;
 import com.mkstudio.schedule.TrainingSessionRepository;
 import com.mkstudio.schedule.TrainingSessionStatus;
+import com.mkstudio.settings.StudioSettingsService;
 import com.mkstudio.student.Student;
 import com.mkstudio.student.StudentAnamnesis;
 import com.mkstudio.student.StudentAnamnesisRepository;
@@ -53,6 +54,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
@@ -76,6 +78,7 @@ public class StudentPortalService {
     private final int sessionNoticeHours;
     private final ZoneId zoneId;
     private final PixKeyQrCodeService pixKeyQrCodeService;
+    private final StudioSettingsService studioSettingsService;
     private final StudentPixInfoResponse fallbackPixInfo;
 
     @Autowired
@@ -90,6 +93,7 @@ public class StudentPortalService {
             StudentPaymentRepository paymentRepository,
             AuditLogService auditLogService,
             PixKeyQrCodeService pixKeyQrCodeService,
+            ObjectProvider<StudioSettingsService> studioSettingsServiceProvider,
             @Value("${app.portal.session-notice-hours:12}") int sessionNoticeHours,
             @Value("${app.portal.timezone:America/Sao_Paulo}") String timezone,
             @Value("${app.portal.pix.key:pix@mkstudio.com.br}") String pixKey,
@@ -108,6 +112,9 @@ public class StudentPortalService {
         this.paymentRepository = paymentRepository;
         this.auditLogService = auditLogService;
         this.pixKeyQrCodeService = pixKeyQrCodeService;
+        this.studioSettingsService = studioSettingsServiceProvider != null
+                ? studioSettingsServiceProvider.getIfAvailable()
+                : null;
         this.sessionNoticeHours = Math.max(0, sessionNoticeHours);
         this.zoneId = resolveZoneId(timezone);
         this.fallbackPixInfo = new StudentPixInfoResponse(
@@ -148,6 +155,7 @@ public class StudentPortalService {
                 paymentRepository,
                 auditLogService,
                 null,
+                null,
                 sessionNoticeHours,
                 timezone,
                 pixKey,
@@ -156,6 +164,12 @@ public class StudentPortalService {
                 pixCity,
                 pixInstructions
         );
+    }
+
+    private int effectiveSessionNoticeHours() {
+        return studioSettingsService != null
+                ? studioSettingsService.getCancellationNoticeHours()
+                : sessionNoticeHours;
     }
 
     @Transactional(readOnly = true)
@@ -300,7 +314,7 @@ public class StudentPortalService {
                 : (int) Math.round((completedCount * 100.0) / totalResolved);
 
         return new StudentScheduleResponse(
-                sessionNoticeHours,
+                effectiveSessionNoticeHours(),
                 scheduledCount,
                 completedCount,
                 missedCount,
@@ -331,7 +345,7 @@ public class StudentPortalService {
         Instant noticeDeadline = computeNoticeDeadline(session);
         if (!Instant.now().isBefore(noticeDeadline)) {
             throw new IllegalArgumentException(
-                    "O prazo de antecedência de " + sessionNoticeHours
+                    "O prazo de antecedência de " + effectiveSessionNoticeHours()
                             + "h para avisar falta ou solicitar remarcação já foi encerrado. Entre em contato diretamente com o estúdio."
             );
         }
@@ -476,7 +490,7 @@ public class StudentPortalService {
 
     private Instant computeNoticeDeadline(TrainingSession session) {
         return ZonedDateTime.of(session.getSessionDate(), session.getStartTime(), zoneId)
-                .minusHours(sessionNoticeHours)
+                .minusHours(effectiveSessionNoticeHours())
                 .toInstant();
     }
 

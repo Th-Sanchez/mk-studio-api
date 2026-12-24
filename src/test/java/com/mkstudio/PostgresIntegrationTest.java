@@ -2841,6 +2841,110 @@ class PostgresIntegrationTest {
                 .isEqualTo("%PDF");
     }
 
+    @Test
+    void studioSettingsPlanCatalogAndDownstreamPropagationFlow() throws Exception {
+        String adminBearer = loginAsAdmin("198.51.100.226");
+        PublicRegistrationResponse reg = studentService.register(
+                registrationRequest("Sofia Config", "11955551211", cleanMedicalHistory()),
+                "198.51.100.227",
+                "IntegrationTest"
+        );
+        studentService.updateStatus(reg.studentId(), StudentStatus.ACTIVE);
+        jdbcTemplate.update(
+                "UPDATE student_anamneses SET created_at = NOW() - INTERVAL '35 days' WHERE student_id = ?",
+                reg.studentId()
+        );
+
+        try {
+            // Update studio policies: 24h cancellation notice & 30d reassessment threshold
+            mockMvc.perform(put("/api/admin/settings")
+                            .header("Authorization", "Bearer " + adminBearer)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "studioName": "MK Studio Teste",
+                                      "openingTime": "07:00",
+                                      "closingTime": "20:00",
+                                      "defaultSessionDurationMinutes": 50,
+                                      "operatingDays": ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
+                                      "cancellationNoticeHours": 24,
+                                      "reassessmentDueDays": 30
+                                    }
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.cancellationNoticeHours").value(24))
+                    .andExpect(jsonPath("$.reassessmentDueDays").value(30));
+
+            // Credits module reflects updated 24h window
+            mockMvc.perform(get("/api/admin/students/{id}/credits", reg.studentId())
+                            .header("Authorization", "Bearer " + adminBearer))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.cancellationNoticeHours").value(24));
+
+            // Reassessments-due reflects updated 30-day threshold
+            mockMvc.perform(get("/api/admin/students/reassessments-due")
+                            .header("Authorization", "Bearer " + adminBearer))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$[?(@.studentId == '%s')]".formatted(reg.studentId()), hasSize(1)));
+
+            // Plan catalog CRUD
+            MvcResult createdPlan = mockMvc.perform(post("/api/admin/settings/plans")
+                            .header("Authorization", "Bearer " + adminBearer)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "name": "Plano 3x Padrão",
+                                      "monthlyFeeCents": 42000,
+                                      "defaultDueDay": 10,
+                                      "weeklyFrequency": 3,
+                                      "description": "Plano trimestral"
+                                    }
+                                    """))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.name").value("Plano 3x Padrão"))
+                    .andReturn();
+            String planId = JsonPath.read(createdPlan.getResponse().getContentAsString(), "$.id");
+
+            mockMvc.perform(get("/api/admin/settings/plans")
+                            .param("onlyActive", "true")
+                            .header("Authorization", "Bearer " + adminBearer))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$[?(@.id == '%s')]".formatted(planId), hasSize(1)));
+
+            mockMvc.perform(put("/api/admin/settings/plans/{id}", planId)
+                            .header("Authorization", "Bearer " + adminBearer)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "name": "Plano 3x Atualizado",
+                                      "monthlyFeeCents": 45000,
+                                      "defaultDueDay": 15,
+                                      "weeklyFrequency": 3,
+                                      "active": false
+                                    }
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.active").value(false));
+
+            mockMvc.perform(delete("/api/admin/settings/plans/{id}", planId)
+                            .header("Authorization", "Bearer " + adminBearer))
+                    .andExpect(status().isNoContent());
+        } finally {
+            // Restore singleton defaults so other tests in this class are unaffected
+            jdbcTemplate.update("""
+                    UPDATE studio_settings
+                    SET studio_name = 'MK Studio Personal Training',
+                        opening_time = '06:00:00',
+                        closing_time = '21:00:00',
+                        default_session_duration_minutes = 60,
+                        operating_days = 'MONDAY,TUESDAY,WEDNESDAY,THURSDAY,FRIDAY,SATURDAY',
+                        cancellation_notice_hours = 12,
+                        reassessment_due_days = 60
+                    WHERE id = 1
+                    """);
+        }
+    }
+
     private String loginAsAdmin(String remoteAddr) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/auth/login")
                         .with(req -> {
