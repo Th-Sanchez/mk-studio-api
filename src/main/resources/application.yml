@@ -88,6 +88,8 @@ app:
     auto-purge-enabled: ${APP_RETENTION_AUTO_PURGE_ENABLED:false}
     cron: ${APP_RETENTION_CRON:0 0 3 * * *}
     batch-size: ${APP_RETENTION_BATCH_SIZE:100}
+  assessment:
+    reassessment-due-days: ${APP_REASSESSMENT_DUE_DAYS:60}
   storage:
     photos:
       local-dir: ${APP_PHOTOS_STORAGE_DIR:${java.io.tmpdir}/mk-studio-private-photos}

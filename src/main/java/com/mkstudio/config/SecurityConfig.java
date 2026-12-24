@@ -136,6 +136,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET,
                                 "/api/admin/students",
                                 "/api/admin/students/summary",
+                                "/api/admin/students/reassessments-due",
                                 "/api/admin/students/*",
                                 "/api/admin/students/*/anamnesis",
                                 "/api/admin/students/*/training-notes",

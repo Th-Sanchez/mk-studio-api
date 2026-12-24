@@ -7,6 +7,7 @@ import com.mkstudio.security.ClientIpResolver;
 import com.mkstudio.student.dto.AnamnesisHistoryItemResponse;
 import com.mkstudio.student.dto.CreateReassessmentRequest;
 import com.mkstudio.student.dto.PagedResponse;
+import com.mkstudio.student.dto.ReassessmentDueStudentResponse;
 import com.mkstudio.student.dto.StudentDataExportResponse;
 import com.mkstudio.student.dto.StudentDataExportResult;
 import com.mkstudio.student.dto.StudentDetailResponse;
@@ -61,6 +62,13 @@ public class AdminStudentController {
     @GetMapping("/summary")
     public StudentSummaryCountsResponse getSummary() {
         return studentService.getSummary();
+    }
+
+    @GetMapping("/reassessments-due")
+    public List<ReassessmentDueStudentResponse> listReassessmentsDue(
+            @RequestParam(required = false) Integer days
+    ) {
+        return studentService.listReassessmentsDue(days);
     }
 
     @GetMapping

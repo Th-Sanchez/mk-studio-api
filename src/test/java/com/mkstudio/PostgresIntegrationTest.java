@@ -1795,6 +1795,67 @@ class PostgresIntegrationTest {
         assertThat(java.nio.file.Files.exists(photoFile)).isFalse();
     }
 
+    @Test
+    void reassessmentsDueAlertThresholdAndResolutionFlow() throws Exception {
+        PublicRegistrationResponse registered = studentService.register(
+                registrationRequest("Beatriz Reavaliar", "11922223333", cleanMedicalHistory()),
+                "198.51.100.98",
+                "IntegrationTest"
+        );
+        UUID studentId = registered.studentId();
+        studentService.updateStatus(studentId, StudentStatus.ACTIVE);
+
+        String token = loginAsAdmin("198.51.100.99");
+
+        // Initially not due (fresh assessment)
+        mockMvc.perform(get("/api/admin/students/reassessments-due")
+                        .param("days", "60")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.studentId == '%s')]".formatted(studentId)).isEmpty());
+
+        // Backdate anamnesis to 75 days ago -> due at 60d, not at 90d
+        jdbcTemplate.update(
+                "UPDATE student_anamneses SET created_at = NOW() - INTERVAL '75 days' WHERE student_id = ?",
+                studentId
+        );
+        mockMvc.perform(get("/api/admin/students/reassessments-due")
+                        .param("days", "60")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.studentId == '%s' && @.overdue90Days == false)]".formatted(studentId), hasSize(1)));
+
+        mockMvc.perform(get("/api/admin/students/reassessments-due")
+                        .param("days", "90")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.studentId == '%s')]".formatted(studentId)).isEmpty());
+
+        // Backdate to 95 days ago -> due at 90d with overdue90Days=true
+        jdbcTemplate.update(
+                "UPDATE student_anamneses SET created_at = NOW() - INTERVAL '95 days' WHERE student_id = ?",
+                studentId
+        );
+        mockMvc.perform(get("/api/admin/students/reassessments-due")
+                        .param("days", "90")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.studentId == '%s' && @.overdue90Days == true)]".formatted(studentId), hasSize(1)));
+
+        // Creating a reassessment clears the alert immediately
+        mockMvc.perform(post("/api/admin/students/{id}/anamnesis", studentId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"weightKg\": 62.5}"))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(get("/api/admin/students/reassessments-due")
+                        .param("days", "60")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.studentId == '%s')]".formatted(studentId)).isEmpty());
+    }
+
     private String loginAsAdmin(String remoteAddr) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/auth/login")
                         .with(req -> {

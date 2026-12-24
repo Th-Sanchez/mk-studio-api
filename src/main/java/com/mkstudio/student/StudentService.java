@@ -11,6 +11,7 @@ import com.mkstudio.student.dto.CreateReassessmentRequest;
 import com.mkstudio.student.dto.PagedResponse;
 import com.mkstudio.student.dto.PublicRegistrationRequest;
 import com.mkstudio.student.dto.PublicRegistrationResponse;
+import com.mkstudio.student.dto.ReassessmentDueStudentResponse;
 import com.mkstudio.student.dto.StudentDataExportResponse;
 import com.mkstudio.student.dto.StudentDataExportResult;
 import com.mkstudio.student.dto.StudentDetailResponse;
@@ -21,7 +22,9 @@ import com.mkstudio.student.dto.TrainingNoteResponse;
 import com.mkstudio.student.dto.UpdateAssessmentRequest;
 import com.mkstudio.student.dto.UpdateStudentBillingPlanRequest;
 import com.mkstudio.student.dto.UpdateStudentRequest;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -30,6 +33,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -48,6 +52,7 @@ public class StudentService {
     private final StudentTrainingNoteRepository trainingNoteRepository;
     private final ApplicationEventPublisher eventPublisher;
     private final EvolutionPhotoService evolutionPhotoService;
+    private final int defaultReassessmentDueDays;
 
     public StudentService(
             StudentRepository studentRepository,
@@ -60,7 +65,8 @@ public class StudentService {
                 studentPdfService,
                 (StudentTrainingNoteRepository) null,
                 (ApplicationEventPublisher) null,
-                (EvolutionPhotoService) null
+                (EvolutionPhotoService) null,
+                60
         );
     }
 
@@ -71,7 +77,8 @@ public class StudentService {
             StudentPdfService studentPdfService,
             ObjectProvider<StudentTrainingNoteRepository> trainingNoteRepositoryProvider,
             ObjectProvider<ApplicationEventPublisher> eventPublisherProvider,
-            ObjectProvider<EvolutionPhotoService> evolutionPhotoServiceProvider
+            ObjectProvider<EvolutionPhotoService> evolutionPhotoServiceProvider,
+            @Value("${app.assessment.reassessment-due-days:60}") int defaultReassessmentDueDays
     ) {
         this(
                 studentRepository,
@@ -79,7 +86,8 @@ public class StudentService {
                 studentPdfService,
                 trainingNoteRepositoryProvider != null ? trainingNoteRepositoryProvider.getIfAvailable() : null,
                 eventPublisherProvider != null ? eventPublisherProvider.getIfAvailable() : null,
-                evolutionPhotoServiceProvider != null ? evolutionPhotoServiceProvider.getIfAvailable() : null
+                evolutionPhotoServiceProvider != null ? evolutionPhotoServiceProvider.getIfAvailable() : null,
+                defaultReassessmentDueDays
         );
     }
 
@@ -96,7 +104,8 @@ public class StudentService {
                 studentPdfService,
                 trainingNoteRepository,
                 eventPublisher,
-                null
+                null,
+                60
         );
     }
 
@@ -108,12 +117,33 @@ public class StudentService {
             ApplicationEventPublisher eventPublisher,
             EvolutionPhotoService evolutionPhotoService
     ) {
+        this(
+                studentRepository,
+                anamnesisRepository,
+                studentPdfService,
+                trainingNoteRepository,
+                eventPublisher,
+                evolutionPhotoService,
+                60
+        );
+    }
+
+    StudentService(
+            StudentRepository studentRepository,
+            StudentAnamnesisRepository anamnesisRepository,
+            StudentPdfService studentPdfService,
+            StudentTrainingNoteRepository trainingNoteRepository,
+            ApplicationEventPublisher eventPublisher,
+            EvolutionPhotoService evolutionPhotoService,
+            int defaultReassessmentDueDays
+    ) {
         this.studentRepository = studentRepository;
         this.anamnesisRepository = anamnesisRepository;
         this.studentPdfService = studentPdfService;
         this.trainingNoteRepository = trainingNoteRepository;
         this.eventPublisher = eventPublisher;
         this.evolutionPhotoService = evolutionPhotoService;
+        this.defaultReassessmentDueDays = Math.min(365, Math.max(1, defaultReassessmentDueDays));
     }
 
     @Transactional
@@ -238,6 +268,56 @@ public class StudentService {
                 inactiveCount,
                 withHealthAlertsCount
         );
+    }
+
+    @Transactional(readOnly = true)
+    public List<ReassessmentDueStudentResponse> listReassessmentsDue(Integer daysOverride) {
+        int thresholdDays = daysOverride != null
+                ? Math.min(365, Math.max(1, daysOverride))
+                : defaultReassessmentDueDays;
+        Instant now = Instant.now();
+        Instant cutoff = now.minus(Duration.ofDays(thresholdDays));
+
+        List<Student> activeStudents = studentRepository.findAllByStatusOrderByFullNameAsc(StudentStatus.ACTIVE);
+        if (activeStudents.isEmpty()) {
+            return List.of();
+        }
+
+        List<UUID> studentIds = activeStudents.stream().map(Student::getId).toList();
+        Map<UUID, StudentAnamnesis> latestByStudent = anamnesisRepository.findLatestByStudentIds(studentIds)
+                .stream()
+                .collect(Collectors.toMap(
+                        a -> a.getStudent().getId(),
+                        Function.identity(),
+                        (first, second) -> first
+                ));
+
+        return activeStudents.stream()
+                .map(student -> {
+                    StudentAnamnesis latest = latestByStudent.get(student.getId());
+                    Instant lastAt = latest != null && latest.getCreatedAt() != null
+                            ? latest.getCreatedAt()
+                            : student.getCreatedAt();
+                    if (lastAt == null || lastAt.isAfter(cutoff)) {
+                        return null;
+                    }
+                    long daysSince = Math.max(0, Duration.between(lastAt, now).toDays());
+                    return new ReassessmentDueStudentResponse(
+                            student.getId(),
+                            student.getFullName(),
+                            student.getPhone(),
+                            lastAt,
+                            daysSince,
+                            thresholdDays,
+                            daysSince >= 90
+                    );
+                })
+                .filter(item -> item != null)
+                .sorted(Comparator
+                        .comparingLong(ReassessmentDueStudentResponse::daysSinceLastAssessment)
+                        .reversed()
+                        .thenComparing(ReassessmentDueStudentResponse::fullName, String.CASE_INSENSITIVE_ORDER))
+                .toList();
     }
 
     @Transactional(readOnly = true)

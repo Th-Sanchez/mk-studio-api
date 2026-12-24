@@ -60,6 +60,7 @@ import com.mkstudio.student.PublicRegistrationController;
 import com.mkstudio.student.StudentService;
 import com.mkstudio.student.StudentStatus;
 import com.mkstudio.student.dto.PagedResponse;
+import com.mkstudio.student.dto.ReassessmentDueStudentResponse;
 import com.mkstudio.student.dto.StudentDataExportResponse;
 import com.mkstudio.student.dto.StudentDataExportResult;
 import com.mkstudio.student.dto.StudentDetailResponse;
@@ -1076,6 +1077,31 @@ class SecurityWebMvcTest {
         mockMvc.perform(delete("/api/admin/students/{id}/evolution-photos/{photoId}", studentId, photoId)
                         .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
                 .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void reassessmentsDueEndpointAllowsInstructorAndAdminAndRequiresAuth() throws Exception {
+        UUID studentId = UUID.randomUUID();
+        when(studentService.listReassessmentsDue(null)).thenReturn(List.of(
+                new ReassessmentDueStudentResponse(
+                        studentId, "Carlos Silva", "11988887777",
+                        Instant.now().minusSeconds(75 * 86400L), 75, 60, false
+                )
+        ));
+
+        mockMvc.perform(get("/api/admin/students/reassessments-due"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/admin/students/reassessments-due")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_INSTRUCTOR"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].daysSinceLastAssessment").value(75))
+                .andExpect(jsonPath("$[0].overdue90Days").value(false));
+
+        mockMvc.perform(get("/api/admin/students/reassessments-due")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("SCOPE_ADMIN"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].fullName").value("Carlos Silva"));
     }
 
     private String mintSignedJwt(String scope) {
